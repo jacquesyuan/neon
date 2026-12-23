@@ -3,6 +3,7 @@
 #include "core/math/transform.h"
 #include "ecs/world.h"
 #include "jobs/job_system.h"
+#include "physics/physics_world.h"
 #include "profiling/profiler.h"
 
 #include <cmath>
@@ -51,15 +52,33 @@ int main() {
             pool.parallel_for(values.size(), [&](neon::usize i) { values[i] = i * i; });
         }
 
+        neon::physics::PhysicsWorld physics;
+        neon::physics::Plane ground;
+        physics.add_plane(ground);
+        neon::physics::SphereBody falling_body;
+        falling_body.position = neon::math::Vec3(0.0f, 2.0f, 0.0f);
+        falling_body.radius = 0.5f;
+        falling_body.restitution = 0.0f;
+        const auto falling_handle = physics.add_body(falling_body);
+        {
+            auto timer = profiler.scope("validation.physics_step");
+            for (int step = 0; step < 120; ++step) physics.step(1.0f / 60.0f);
+        }
+        const auto* settled_body = physics.get_body(falling_handle);
+        const bool physics_valid = settled_body && settled_body->position.y >= 0.4f &&
+                                   std::isfinite(settled_body->position.y);
+
         float first_x = 0.0f;
         world.view<neon::math::Transform>([&](neon::ecs::Entity, neon::math::Transform& transform) {
             if (transform.position.x >= 0.0f && first_x == 0.0f) first_x = transform.position.x;
         });
-        const bool valid = values.back() == 63 * 63 && std::isfinite(first_x);
-        std::cout << "NEON EngineValidation: CPU ECS + job-system checks\n"
+        const bool valid = values.back() == 63 * 63 && std::isfinite(first_x) && physics_valid;
+        std::cout << "NEON EngineValidation: CPU ECS + jobs + physics checks\n"
                   << "Entities: " << world.living_entity_count() << "\n"
                   << "Parallel checksum: " << values.back() << "\n"
-                  << "Rendering/physics/audio backends: not configured in this sample\n"
+                  << "Physics body Y: " << (settled_body ? settled_body->position.y : -1.0f) << "\n"
+                  << "Physics contacts: " << physics.telemetry().contact_pairs << "\n"
+                  << "Rendering/audio backends: not configured in this sample\n"
                   << "\n" << profiler.to_csv();
         return valid ? 0 : 1;
     } catch (const std::exception& exception) {

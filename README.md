@@ -19,6 +19,8 @@ AAA engine or a graphics/physics/audio product.
 - Typed file resource cache with metadata, reload, and shared handle lifetime.
 - Strict JSON and little-endian binary serialization.
 - Scoped CPU profiling, process telemetry, JSON export, and CSV export.
+- CPU sphere/plane physics with broadphase, narrowphase contacts, impulses,
+  friction, raycasts, distance constraints, plane CCD, and measured telemetry.
 - `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
@@ -61,6 +63,7 @@ warnings as errors. Tests and samples can be controlled with
 ./build/dev/neon doctor --json
 ./build/dev/neon profile --cpu
 ./build/dev/neon profile --cpu --csv
+./build/dev/neon physics profile --json
 ./build/dev/neon test --all
 ```
 
@@ -74,16 +77,19 @@ Run the validation sample with:
 ./build/dev/EngineValidation
 ```
 
-It exercises ECS updates and parallel jobs and prints measured CPU timings. It
-is a technical validation program, not a game.
+It exercises ECS updates, parallel jobs, and sphere/plane physics, then prints
+measured CPU timings and physics telemetry. It is a technical validation program,
+not a game.
 
 ## Known limitations
 
 - No GPU rendering backend is configured; Vulkan execution cannot be validated
   in the current CPU-only environment.
-- Physics, vehicles, soft bodies, ragdolls, fluids, particles, audio, animation,
-  AI, world streaming, networking, scripting, and plugin interfaces are roadmap
-  items, not implemented features in this checkpoint.
+- The physics foundation currently supports translated spheres, planes, distance
+  constraints, and plane CCD. Angular dynamics, arbitrary shapes, sphere-sphere
+  CCD, joints, soft bodies, vehicles, fluids, and particles remain roadmap items.
+- Audio, animation, AI, world streaming, networking, scripting, and plugin
+  interfaces are roadmap items, not implemented features in this checkpoint.
 - Asset support currently consists of real file loading, caching, metadata, and
   raw binary serialization; format-specific importers and cooking are not yet
   implemented.
@@ -93,7 +99,8 @@ is a technical validation program, not a game.
 ## Roadmap
 
 1. Complete scene/world management and asset-format importers.
-2. Add real physics, collision, constraints, and physics telemetry.
+2. Extend physics with angular dynamics, arbitrary shapes, sphere-sphere CCD,
+   joints, and broader collision/constraint coverage.
 3. Add vehicle, deformation, ragdoll, fluid, and particle simulations.
 4. Add spatial audio and animation/AI systems.
 5. Add a real graphics backend and rendering diagnostics where hardware is

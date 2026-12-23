@@ -17,6 +17,7 @@ runtime dependency.
 | `engine/resources` | Typed file resource loading, caching, metadata, reload, and handle lifetime | library API |
 | `engine/serialization` | Strict JSON and little-endian binary serialization | JSON CLI reports |
 | `engine/profiling` | Scoped CPU timings, process snapshots, JSON and CSV export | `neon profile --cpu` |
+| `engine/physics` | Sphere/plane dynamics, sweep-and-prune broadphase, impulses, raycasts, constraints, plane CCD, telemetry | `neon physics profile` |
 | `tools/neon-cli` | Headless command dispatcher and test-runner integration | `neon --help` |
 
 Views are synchronous and do not permit structural component changes during
@@ -26,11 +27,12 @@ unloading does not invalidate live users.
 
 ## Current non-goals and explicit seams
 
-There is no GPU rendering backend, physics solver, audio device backend,
-animation system, AI system, networking stack, or scripting runtime in this
-checkpoint. Those are roadmap items, not silently simulated features. The
-profiler reports GPU availability as unavailable, and the validation sample
-prints the same limitation.
+There is no GPU rendering backend, audio device backend, animation system, AI
+system, networking stack, or scripting runtime in this checkpoint. The physics
+module is a sphere/plane foundation; angular dynamics, arbitrary shapes, and
+sphere-sphere CCD are not yet implemented. Those are roadmap items, not silently
+simulated features. The profiler reports GPU availability as unavailable, and
+the validation sample prints the same limitation.
 
 The intended extension points are independent engine modules behind the same
 library/CLI boundaries. New backends must provide real calculations or device

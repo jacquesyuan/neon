@@ -7,10 +7,12 @@
 #include "ecs/world.h"
 #include "jobs/job_system.h"
 #include "memory/allocator.h"
+#include "physics/physics_world.h"
 #include "profiling/profiler.h"
 #include "serialization/json.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -74,6 +76,7 @@ void print_help() {
               << "  --version, -v             Print engine version\n"
               << "  doctor [--json]           Inspect toolchain and host\n"
               << "  profile --cpu [--json|--csv]  Run a measured CPU profile\n"
+              << "  physics profile [--json]  Run a measured physics simulation\n"
               << "  test [--all]              Run the complete Catch2 suite\n"
               << "  -h, --help                Show this help\n";
 }
@@ -189,6 +192,68 @@ int profile(const std::vector<std::string>& args) {
     }
 }
 
+int physics_profile(const std::vector<std::string>& args) {
+    if (args.size() < 2 || args[1] != "profile")
+        return option_error("usage: neon physics profile [--json]");
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown physics profile option '" + args[i] + "'");
+    }
+
+    try {
+        profiling::Profiler profiler;
+        physics::PhysicsWorld world(8);
+        physics::Plane ground;
+        world.add_plane(ground);
+        std::vector<physics::BodyHandle> bodies;
+        for (u32 i = 0; i < 64; ++i) {
+            physics::SphereBody body;
+            body.radius = 0.4f;
+            body.position = math::Vec3(static_cast<float>(i % 8) * 1.1f,
+                                       2.0f + static_cast<float>(i / 8) * 1.2f, 0.0f);
+            body.restitution = 0.1f;
+            bodies.push_back(world.add_body(body));
+        }
+        {
+            auto timer = profiler.scope("physics.simulation");
+            for (int step = 0; step < 120; ++step) world.step(1.0f / 60.0f);
+        }
+        for (const auto& handle : bodies) {
+            const auto* body = world.get_body(handle);
+            if (!body || !std::isfinite(body->position.x) ||
+                !std::isfinite(body->position.y) || !std::isfinite(body->position.z))
+                return option_error("physics simulation produced an invalid body");
+        }
+
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["steps"] = json::Value(120);
+            root["bodies"] = json::Value(static_cast<double>(bodies.size()));
+            root["telemetry"] = json::parse(world.telemetry().to_json());
+            root["profile"] = json::parse(profiler.to_json());
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            const auto& telemetry = world.telemetry();
+            std::cout << "Physics profile (64 spheres, 120 steps)\n"
+                      << "  Frame time       : " << telemetry.frame_time_ms << " ms (last step)\n"
+                      << "  Active bodies    : " << telemetry.active_bodies << "\n"
+                      << "  Contact pairs    : " << telemetry.contact_pairs << "\n"
+                      << "  Broadphase tests : " << telemetry.broadphase_tests << "\n"
+                      << "  Narrowphase tests: " << telemetry.narrowphase_tests << "\n"
+                      << "  Solver passes    : " << telemetry.solver_iterations << "\n"
+                      << "  CCD checks/hits  : " << telemetry.ccd_checks << "/"
+                      << telemetry.ccd_hits << "\n"
+                      << "  Max penetration  : " << telemetry.max_penetration << "\n\n";
+            print_profile_text(profiler);
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: physics profile failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
 std::string shell_quote(const std::string& value) {
 #ifdef _WIN32
     std::string result = "\"";
@@ -253,6 +318,7 @@ int run(const std::vector<std::string>& args) {
     }
     if (command == "doctor") return doctor(args);
     if (command == "profile") return profile(args);
+    if (command == "physics") return physics_profile(args);
     if (command == "test") return test_command(args);
 
     std::cerr << "neon: unknown command '" << command << "'\n";
