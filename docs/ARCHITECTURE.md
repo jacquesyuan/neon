@@ -1,0 +1,37 @@
+# NEON Engine architecture
+
+NEON is organized as a reusable engine library (`neon_engine`), a CLI executable
+(`neon`), a Catch2 test executable (`neon_tests`), and a small CPU validation
+sample (`EngineValidation`). There is no mandatory graphical editor or GUI
+runtime dependency.
+
+## Implemented module boundaries
+
+| Module | Responsibility | CLI surface |
+| --- | --- | --- |
+| `engine/core` | Types, assertions, logging, configuration, math, platform files/time/process queries | `neon doctor` |
+| `engine/memory` | System, fixed-block pool, stack, and linear allocators with balanced accounting | reported by diagnostics APIs |
+| `engine/ecs` | Generation-checked entities, sparse-set component stores, views, and update systems | used by the validation sample |
+| `engine/jobs` | Worker pool, futures, parallel loops, and dependency-aware task scheduling | exercised by `neon profile --cpu` |
+| `engine/events` | Typed synchronous subscriptions with safe unsubscription | library API |
+| `engine/resources` | Typed file resource loading, caching, metadata, reload, and handle lifetime | library API |
+| `engine/serialization` | Strict JSON and little-endian binary serialization | JSON CLI reports |
+| `engine/profiling` | Scoped CPU timings, process snapshots, JSON and CSV export | `neon profile --cpu` |
+| `tools/neon-cli` | Headless command dispatcher and test-runner integration | `neon --help` |
+
+Views are synchronous and do not permit structural component changes during
+iteration. Event publication is synchronous; payloads are borrowed for the
+duration of the callback. Resource handles use shared ownership so cache
+unloading does not invalidate live users.
+
+## Current non-goals and explicit seams
+
+There is no GPU rendering backend, physics solver, audio device backend,
+animation system, AI system, networking stack, or scripting runtime in this
+checkpoint. Those are roadmap items, not silently simulated features. The
+profiler reports GPU availability as unavailable, and the validation sample
+prints the same limitation.
+
+The intended extension points are independent engine modules behind the same
+library/CLI boundaries. New backends must provide real calculations or device
+interactions and tests; status output alone is not considered an implementation.

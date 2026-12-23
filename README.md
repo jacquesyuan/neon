@@ -1,1 +1,108 @@
-# neon
+# NEON Engine
+
+NEON Engine is an original, modular C++20 engine foundation with a headless CLI,
+a reusable static engine library, real CPU subsystems, and an automated test
+suite. This repository is under active construction; it is not yet a complete
+AAA engine or a graphics/physics/audio product.
+
+## Implemented foundation
+
+- Core types, assertions, thread-safe logging, configuration, math, and platform
+  file/time/process utilities.
+- System, fixed-block pool, stack, and linear allocators with alignment,
+  bounds checks, and balanced memory accounting.
+- Sparse-set ECS with generation-checked entity handles, component views, and
+  update systems.
+- Worker-thread job system, futures, parallel loops, and dependency-aware task
+  scheduling.
+- Type-safe synchronous event bus with safe subscription changes.
+- Typed file resource cache with metadata, reload, and shared handle lifetime.
+- Strict JSON and little-endian binary serialization.
+- Scoped CPU profiling, process telemetry, JSON export, and CSV export.
+- `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
+[docs/CLI.md](docs/CLI.md) for the command reference.
+
+## Requirements
+
+- CMake 3.20 or newer
+- A C++20 compiler with thread support
+- Linux x64 or Windows x64
+- `clang-format` only when running the formatting script
+
+Catch2 3.5.2 is vendored under `third_party/catch2` with its license. The engine
+library itself has no third-party runtime dependency.
+
+## Build and test
+
+```bash
+cmake --preset dev
+cmake --build --preset dev
+ctest --test-dir build/dev --output-on-failure
+```
+
+Or use the scripts:
+
+```bash
+scripts/build.sh dev
+scripts/test.sh dev
+```
+
+Debug, Release, and RelWithDebInfo presets are available as `debug`, `release`,
+and `relwithdebinfo`. Set `NEON_WERROR=ON` during development to treat compiler
+warnings as errors. Tests and samples can be controlled with
+`NEON_BUILD_TESTS` and `NEON_BUILD_SAMPLES`.
+
+## CLI
+
+```bash
+./build/dev/neon --version
+./build/dev/neon doctor --json
+./build/dev/neon profile --cpu
+./build/dev/neon profile --cpu --csv
+./build/dev/neon test --all
+```
+
+`profile --cpu` measures real ECS and job-system workloads. `test` runs the
+Catch2 executable beside the CLI. All commands are headless and return nonzero
+on errors. GPU profiling is reported as unavailable rather than fabricated.
+
+Run the validation sample with:
+
+```bash
+./build/dev/EngineValidation
+```
+
+It exercises ECS updates and parallel jobs and prints measured CPU timings. It
+is a technical validation program, not a game.
+
+## Known limitations
+
+- No GPU rendering backend is configured; Vulkan execution cannot be validated
+  in the current CPU-only environment.
+- Physics, vehicles, soft bodies, ragdolls, fluids, particles, audio, animation,
+  AI, world streaming, networking, scripting, and plugin interfaces are roadmap
+  items, not implemented features in this checkpoint.
+- Asset support currently consists of real file loading, caching, metadata, and
+  raw binary serialization; format-specific importers and cooking are not yet
+  implemented.
+- Windows build scripts are supplied but have not been executed in this Linux
+  environment.
+
+## Roadmap
+
+1. Complete scene/world management and asset-format importers.
+2. Add real physics, collision, constraints, and physics telemetry.
+3. Add vehicle, deformation, ragdoll, fluid, and particle simulations.
+4. Add spatial audio and animation/AI systems.
+5. Add a real graphics backend and rendering diagnostics where hardware is
+   available.
+6. Expand integration/performance tests, packaging, and release documentation.
+
+## Security and contribution workflow
+
+Do not commit credentials or personal access tokens. Use the authorized Git
+integration for pushes and open a pull request rather than pushing directly to
+the default branch. Third-party licenses are documented in
+`third_party/README.md`.

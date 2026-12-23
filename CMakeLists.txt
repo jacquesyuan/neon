@@ -1,0 +1,95 @@
+# =============================================================================
+# NEON Engine - root build file
+# =============================================================================
+# Modular, header-friendly C++20 engine. Every subsystem under engine/ is
+# compiled into a single static library `neon_engine`, which the `neon` CLI
+# and the test runner link against. No GUI dependency is required anywhere.
+# =============================================================================
+
+cmake_minimum_required(VERSION 3.20)
+
+project(NEON
+    VERSION 0.1.0
+    DESCRIPTION "NEON Engine - a modular next-generation C++ game engine"
+    LANGUAGES CXX)
+
+# ---- Standard / warnings -----------------------------------------------------
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+if(MSVC)
+    add_compile_options(/W3 /permissive-)
+else()
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+
+# Turn warnings into errors in Release to keep the codebase honest.
+option(NEON_WERROR "Treat warnings as errors" OFF)
+if(NEON_WERROR AND NOT MSVC)
+    add_compile_options(-Werror)
+endif()
+
+option(NEON_BUILD_TESTS "Build the test runner" ON)
+option(NEON_BUILD_SAMPLES "Build the validation sample" ON)
+
+# ---- Engine library ---------------------------------------------------------
+file(GLOB_RECURSE NEON_ENGINE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/engine/*.cpp")
+
+add_library(neon_engine STATIC ${NEON_ENGINE_SOURCES})
+target_include_directories(neon_engine PUBLIC "${CMAKE_SOURCE_DIR}/engine")
+target_compile_features(neon_engine PUBLIC cxx_std_20)
+
+find_package(Threads REQUIRED)
+target_link_libraries(neon_engine PUBLIC Threads::Threads)
+
+# ---- CLI ---------------------------------------------------------------------
+add_executable(neon
+    tools/neon-cli/main.cpp
+    tools/neon-cli/cli.cpp)
+target_link_libraries(neon PRIVATE neon_engine)
+target_include_directories(neon PRIVATE "${CMAKE_SOURCE_DIR}/engine")
+target_compile_definitions(neon PRIVATE
+    NEON_ENGINE_VERSION="${PROJECT_VERSION}"
+    NEON_CMAKE_VERSION="${CMAKE_VERSION}")
+
+# ---- Tests -------------------------------------------------------------------
+if(NEON_BUILD_TESTS)
+    enable_testing()
+    file(GLOB_RECURSE NEON_TEST_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/tests/*.cpp")
+    add_executable(neon_tests
+        ${NEON_TEST_SOURCES}
+        "${CMAKE_SOURCE_DIR}/third_party/catch2/catch_amalgamated.cpp")
+    target_include_directories(neon_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/engine"
+        "${CMAKE_SOURCE_DIR}/third_party/catch2")
+    target_link_libraries(neon_tests PRIVATE neon_engine)
+    add_test(NAME neon_tests COMMAND neon_tests)
+    add_test(NAME neon_cli_version COMMAND neon --version)
+    add_test(NAME neon_cli_doctor_json COMMAND neon doctor --json)
+    set_tests_properties(neon_cli_version PROPERTIES PASS_REGULAR_EXPRESSION "NEON Engine")
+    set_tests_properties(neon_cli_doctor_json PROPERTIES PASS_REGULAR_EXPRESSION "engine_version")
+endif()
+
+# ---- Validation sample -------------------------------------------------------
+if(NEON_BUILD_SAMPLES)
+    add_executable(EngineValidation samples/EngineValidation/main.cpp)
+    target_link_libraries(EngineValidation PRIVATE neon_engine)
+    target_include_directories(EngineValidation PRIVATE "${CMAKE_SOURCE_DIR}/engine")
+    if(NEON_BUILD_TESTS)
+        add_test(NAME engine_validation_cpu COMMAND EngineValidation)
+    endif()
+endif()
+
+# ---- Summary -----------------------------------------------------------------
+message(STATUS "NEON Engine ${NEON_VERSION}")
+message(STATUS "  Build type : ${CMAKE_BUILD_TYPE}")
+message(STATUS "  C++        : ${CMAKE_CXX_STANDARD}")
+message(STATUS "  Tests      : ${NEON_BUILD_TESTS}")
+message(STATUS "  Samples    : ${NEON_BUILD_SAMPLES}")
