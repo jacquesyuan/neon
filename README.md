@@ -22,6 +22,8 @@ AAA engine or a graphics/physics/audio product.
 - CPU sphere/plane physics with broadphase, narrowphase contacts, impulses,
   friction, raycasts, distance constraints, plane CCD, and measured telemetry.
 - Named ECS scenes with JSON save/load, validation, and scene management.
+- Asset inspection/import/cooking for OBJ, glTF/GLB, PNG/JPEG/HDR, WAV, NEON
+  scene JSON, and basic TrueType/OpenType metadata, with dependency manifests.
 - `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
@@ -67,6 +69,10 @@ warnings as errors. Tests and samples can be controlled with
 ./build/dev/neon physics profile --json
 ./build/dev/neon scene create CityTest ./CityTest.scene.json
 ./build/dev/neon scene validate ./CityTest.scene.json --json
+./build/dev/neon assets validate ./tests/data --json
+./build/dev/neon assets import ./tests/data --output ./imported
+./build/dev/neon assets cook ./tests/data --output ./cooked
+./build/dev/neon assets list
 ./build/dev/neon test --all
 ```
 
@@ -93,15 +99,17 @@ not a game.
   CCD, joints, soft bodies, vehicles, fluids, and particles remain roadmap items.
 - Audio, animation, AI, world streaming, networking, scripting, and plugin
   interfaces are roadmap items, not implemented features in this checkpoint.
-- Asset support currently consists of real file loading, caching, metadata, and
-  raw binary serialization; format-specific importers and cooking are not yet
-  implemented.
+- Asset cooking currently supports the formats listed above. OBJ is triangulated
+  and vertex-deduplicated; other formats retain their source payload in a
+  versioned container. Texture compression, mesh optimization beyond OBJ
+  deduplication, FBX, EXR, OGG, FLAC, and font rasterization are not implemented.
+  Remote glTF dependencies are not downloaded; local dependencies are validated.
 - Windows build scripts are supplied but have not been executed in this Linux
   environment.
 
 ## Roadmap
 
-1. Complete asset-format importers and large-world streaming.
+1. Add remaining asset formats and large-world streaming.
 2. Extend physics with angular dynamics, arbitrary shapes, sphere-sphere CCD,
    joints, and broader collision/constraint coverage.
 3. Add vehicle, deformation, ragdoll, fluid, and particle simulations.

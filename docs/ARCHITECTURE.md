@@ -19,6 +19,7 @@ runtime dependency.
 | `engine/profiling` | Scoped CPU timings, process snapshots, JSON and CSV export | `neon profile --cpu` |
 | `engine/physics` | Sphere/plane dynamics, sweep-and-prune broadphase, impulses, raycasts, constraints, plane CCD, telemetry | `neon physics profile` |
 | `engine/scene` | Named ECS scenes, JSON save/load, validation, and scene management | `neon scene create`, `neon scene validate` |
+| `engine/assets` | OBJ/glTF/GLB/image/WAV/font/scene inspection, import, cooked containers, and manifests | `neon assets import`, `validate`, `cook`, `list` |
 | `tools/neon-cli` | Headless command dispatcher and test-runner integration | `neon --help` |
 
 Views are synchronous and do not permit structural component changes during
@@ -31,9 +32,11 @@ unloading does not invalidate live users.
 There is no GPU rendering backend, audio device backend, animation system, AI
 system, networking stack, or scripting runtime in this checkpoint. The physics
 module is a sphere/plane foundation; angular dynamics, arbitrary shapes, and
-sphere-sphere CCD are not yet implemented. Those are roadmap items, not silently
-simulated features. The profiler reports GPU availability as unavailable, and
-the validation sample prints the same limitation.
+sphere-sphere CCD are not yet implemented. Asset cooking supports OBJ, glTF/GLB,
+PNG/JPEG/HDR, WAV, NEON scene JSON, and basic font metadata; it does not yet
+implement texture compression or the remaining format-specific importers. Those
+are roadmap items, not silently simulated features. The profiler reports GPU
+availability as unavailable, and the validation sample prints the same limitation.
 
 The intended extension points are independent engine modules behind the same
 library/CLI boundaries. New backends must provide real calculations or device

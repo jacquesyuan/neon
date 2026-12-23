@@ -1,5 +1,6 @@
 #include "cli.h"
 
+#include "assets/asset_pipeline.h"
 #include "core/log.h"
 #include "core/math/transform.h"
 #include "core/platform/fs.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -80,6 +82,10 @@ void print_help() {
               << "  physics profile [--json]  Run a measured physics simulation\n"
               << "  scene create <name> [path]  Create a JSON scene\n"
               << "  scene validate [path]       Validate a JSON scene\n"
+              << "  assets import <path>        Import supported assets and dependencies\n"
+              << "  assets validate [path]      Validate assets or an asset directory\n"
+              << "  assets cook <path>          Cook assets into NEON containers\n"
+              << "  assets list                 List manifest records\n"
               << "  test [--all]              Run the complete Catch2 suite\n"
               << "  -h, --help                Show this help\n";
 }
@@ -193,6 +199,238 @@ int profile(const std::vector<std::string>& args) {
         std::cerr << "neon: profile failed: " << exception.what() << '\n';
         return 1;
     }
+}
+
+struct AssetBatchResult {
+    std::vector<assets::AssetRecord> records;
+    std::vector<std::string> skipped;
+    std::vector<std::string> errors;
+};
+
+bool path_within_cli(const std::string& path, const std::string& directory) {
+    const std::string normalized_path = fs::normalize(path);
+    std::string normalized_directory = fs::normalize(directory);
+    if (normalized_path == normalized_directory) return true;
+    if (normalized_directory.empty()) return false;
+    if (normalized_directory.back() != '/') normalized_directory += '/';
+    return normalized_path.rfind(normalized_directory, 0) == 0;
+}
+
+std::vector<std::string> collect_asset_files(const std::string& path, std::string& error) {
+    const std::string absolute_path = fs::absolute(path);
+    if (fs::is_file(absolute_path)) return {absolute_path};
+    if (!fs::is_dir(absolute_path)) {
+        error = "asset path does not exist or is not a directory: " + absolute_path;
+        return {};
+    }
+    std::vector<std::string> files;
+    std::function<void(const std::string&)> walk = [&](const std::string& directory) {
+        for (const auto& name : fs::list_dir(directory, true)) {
+            if (name == ".git" || name == "build" || name == "out" || name == "imported" ||
+                name == "cooked" || name == "projects")
+                continue;
+            const std::string full = fs::join(directory, name);
+            if (fs::is_dir(full)) walk(full);
+            else if (fs::is_file(full)) files.push_back(full);
+        }
+    };
+    walk(absolute_path);
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+bool unsupported_asset_error(const std::string& error) {
+    return error.find("unsupported asset format") != std::string::npos;
+}
+
+AssetBatchResult process_asset_path(const std::string& path, const std::string& output_dir,
+                                    bool cook, bool validate_only, assets::AssetLibrary& library) {
+    AssetBatchResult result;
+    std::string error;
+    auto files = collect_asset_files(path, error);
+    if (!error.empty()) {
+        result.errors.push_back(error);
+        return result;
+    }
+    const std::string input_path = fs::absolute(path);
+    if (!validate_only) {
+        const std::string output_path = output_dir.empty()
+            ? fs::absolute(fs::join(library.root(), cook ? "cooked" : "imported"))
+            : fs::absolute(output_dir);
+        if (fs::is_dir(input_path) &&
+            (path_within_cli(input_path, output_path) || path_within_cli(output_path, input_path))) {
+            result.errors.push_back("input and output directories must be different");
+            return result;
+        }
+        files.erase(std::remove_if(files.begin(), files.end(), [&](const std::string& file) {
+                        return path_within_cli(file, output_path);
+                    }),
+                    files.end());
+    }
+    const bool single_file = fs::is_file(input_path);
+    for (const auto& file : files) {
+        if (validate_only) {
+            const auto validation = assets::validate_asset(file);
+            if (validation.valid) {
+                assets::AssetRecord record;
+                record.source_path = file;
+                record.cooked_path = file;
+                record.info = validation.info;
+                const auto stat = fs::stat(file);
+                record.source_mtime_ns = stat.mtime_ns;
+                record.source_size_bytes = stat.size > 0 ? static_cast<u64>(stat.size) : 0;
+                result.records.push_back(std::move(record));
+            } else if (unsupported_asset_error(validation.error)) {
+                result.skipped.push_back(file + ": " + validation.error);
+            } else {
+                result.errors.push_back(file + ": " + validation.error);
+            }
+            continue;
+        }
+
+        try {
+            auto record = cook ? library.cook_file(file, output_dir)
+                               : library.import_file(file, output_dir);
+            result.records.push_back(std::move(record));
+        } catch (const std::exception& exception) {
+            if (unsupported_asset_error(exception.what()))
+                result.skipped.push_back(file + ": " + exception.what());
+            else
+                result.errors.push_back(file + ": " + exception.what());
+        }
+    }
+    if (single_file && result.records.empty() && result.errors.empty() && !result.skipped.empty())
+        result.errors.push_back("no supported asset was processed: " + path);
+    return result;
+}
+
+json::Value asset_record_cli_json(const assets::AssetRecord& record) {
+    json::Value root(json::Type::Object);
+    root["source"] = json::Value(record.source_path);
+    root["path"] = json::Value(record.cooked_path);
+    root["type"] = json::Value(assets::to_string(record.info.type));
+    root["format"] = json::Value(record.info.format);
+    root["info"] = assets::asset_info_to_json(record.info);
+    root["source_mtime_ns"] = json::Value(std::to_string(record.source_mtime_ns));
+    root["source_size_bytes"] = json::Value(std::to_string(record.source_size_bytes));
+    return root;
+}
+
+json::Value string_array_json(const std::vector<std::string>& values) {
+    json::Value result(json::Type::Array);
+    for (const auto& value : values) result.push_back(json::Value(value));
+    return result;
+}
+
+json::Value asset_batch_cli_json(const AssetBatchResult& result, const std::string& operation) {
+    json::Value root(json::Type::Object);
+    root["operation"] = json::Value(operation);
+    root["valid"] = json::Value(result.errors.empty());
+    json::Value records(json::Type::Array);
+    for (const auto& record : result.records) records.push_back(asset_record_cli_json(record));
+    root["assets"] = std::move(records);
+    root["skipped"] = string_array_json(result.skipped);
+    root["errors"] = string_array_json(result.errors);
+    return root;
+}
+
+void print_asset_batch_text(const AssetBatchResult& result, const std::string& operation) {
+    std::cout << "Asset " << operation << ": " << result.records.size() << " processed, "
+              << result.skipped.size() << " skipped, " << result.errors.size() << " errors\n";
+    for (const auto& record : result.records) {
+        std::cout << "  " << assets::to_string(record.info.type)
+                  << "  " << record.source_path << " -> " << record.cooked_path << '\n';
+    }
+    for (const auto& skipped : result.skipped) std::cout << "  skipped: " << skipped << '\n';
+    for (const auto& error : result.errors) std::cerr << "neon: " << error << '\n';
+}
+
+bool load_existing_manifest(assets::AssetLibrary& library, const std::string& manifest,
+                            std::string& error) {
+    const std::string path = manifest.empty() ? fs::join(library.root(), "assets.manifest.json")
+                                               : fs::absolute(manifest);
+    if (!fs::is_file(path)) return true;
+    return library.load_manifest(path, &error);
+}
+
+int assets_command(const std::vector<std::string>& args) {
+    if (args.size() < 2)
+        return option_error("usage: neon assets <import|validate|cook|list> [path] [options]");
+    const std::string& operation = args[1];
+    if (operation != "import" && operation != "validate" && operation != "cook" &&
+        operation != "list")
+        return option_error("unknown assets command '" + operation + "'");
+
+    bool json_output = false;
+    std::string output_dir;
+    std::string manifest;
+    std::vector<std::string> positional;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") {
+            json_output = true;
+        } else if (args[i] == "--output" || args[i] == "--manifest") {
+            if (i + 1 >= args.size()) return option_error(args[i] + " requires a value");
+            if (args[i] == "--output") output_dir = args[++i];
+            else manifest = args[++i];
+        } else if (!args[i].empty() && args[i][0] == '-') {
+            return option_error("unknown assets option '" + args[i] + "'");
+        } else {
+            positional.push_back(args[i]);
+        }
+    }
+    if (operation == "list" && !positional.empty())
+        return option_error("usage: neon assets list [--manifest path] [--json]");
+    if ((operation == "import" || operation == "cook") && positional.size() != 1)
+        return option_error("usage: neon assets " + operation + " <path> [--output dir] [--manifest path] [--json]");
+    if (operation == "validate" && positional.size() > 1)
+        return option_error("usage: neon assets validate [path] [--json]");
+    if ((operation == "validate" || operation == "list") && !output_dir.empty())
+        return option_error("--output is only valid for import or cook");
+    if (operation == "validate" && !manifest.empty())
+        return option_error("--manifest is only valid for import, cook, or list");
+
+    const std::string path = positional.empty() ? (operation == "validate" ? "assets" : ".")
+                                                : positional[0];
+    if (operation == "list") {
+        assets::AssetLibrary library(".");
+        std::string error;
+        if (!load_existing_manifest(library, manifest, error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["format"] = json::Value("neon.assets");
+            json::Value asset_array(json::Type::Array);
+            for (const auto& record : library.records()) asset_array.push_back(asset_record_cli_json(record));
+            root["assets"] = std::move(asset_array);
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "Assets: " << library.records().size() << '\n';
+            for (const auto& record : library.records())
+                std::cout << "  " << assets::to_string(record.info.type) << "  "
+                          << record.source_path << " -> " << record.cooked_path << '\n';
+        }
+        return 0;
+    }
+
+    assets::AssetLibrary library(".");
+    if (operation != "validate") {
+        std::string error;
+        if (!load_existing_manifest(library, manifest, error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+    }
+    const bool validate_only = operation == "validate";
+    const bool cook = operation == "cook";
+    auto result = process_asset_path(path, output_dir, cook, validate_only, library);
+    if (!validate_only && result.errors.empty()) {
+        if (!library.save_manifest(manifest)) result.errors.push_back("could not save asset manifest");
+    }
+    if (json_output) std::cout << json::stringify(asset_batch_cli_json(result, operation), 2) << '\n';
+    else print_asset_batch_text(result, operation);
+    return result.errors.empty() ? 0 : 1;
 }
 
 int scene_command(const std::vector<std::string>& args) {
@@ -416,6 +654,7 @@ int run(const std::vector<std::string>& args) {
     if (command == "profile") return profile(args);
     if (command == "physics") return physics_profile(args);
     if (command == "scene") return scene_command(args);
+    if (command == "assets") return assets_command(args);
     if (command == "test") return test_command(args);
 
     std::cerr << "neon: unknown command '" << command << "'\n";

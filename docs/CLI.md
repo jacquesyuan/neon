@@ -13,6 +13,10 @@ neon physics profile
 neon physics profile --json
 neon scene create CityTest ./CityTest.scene.json
 neon scene validate ./CityTest.scene.json --json
+neon assets validate ./tests/data --json
+neon assets import ./tests/data --output ./imported
+neon assets cook ./tests/data --output ./cooked --manifest ./assets.manifest.json
+neon assets list --manifest ./assets.manifest.json --json
 neon test
 neon test --all
 neon --help
@@ -34,6 +38,22 @@ neon --help
 - `scene validate [path]` loads and validates a scene, reporting duplicate or
   missing names/transforms and non-finite values. The default path is
   `scene.json`; `--json` provides a machine-readable validation result.
+- `assets validate [path]` validates a file or recursively validates a directory.
+  The default path is `assets`. Supported files are OBJ, glTF/GLB, PNG/JPEG/HDR,
+  WAV, NEON scene JSON, and TrueType/OpenType metadata. Unsupported files in a
+  directory are reported as skipped; malformed supported files are errors.
+  `--json` emits processed assets, skips, and errors.
+- `assets import <path> [--output dir]` copies supported files and their local
+  dependencies into an import tree. The default output is `imported`; existing
+  manifests are loaded and updated. Dependencies must remain inside the source
+  file's directory so relative references remain valid.
+- `assets cook <path> [--output dir] [--manifest path]` writes versioned
+  `.neonasset` containers. OBJ payloads are packed with deduplicated vertices and
+  triangle indices; other supported payloads retain their source bytes. The
+  default output is `cooked`, and the default manifest is
+  `assets.manifest.json` in the project root.
+- `assets list [--manifest path] [--json]` lists manifest records without
+  modifying them.
 - `test` locates the `neon_tests` executable beside `neon` and runs the complete
   Catch2 suite. `--all` is accepted as an explicit request for that same complete
   suite. Build with `NEON_BUILD_TESTS=ON` first.

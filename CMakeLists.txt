@@ -41,8 +41,11 @@ option(NEON_BUILD_SAMPLES "Build the validation sample" ON)
 file(GLOB_RECURSE NEON_ENGINE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/engine/*.cpp")
 
-add_library(neon_engine STATIC ${NEON_ENGINE_SOURCES})
+add_library(neon_engine STATIC
+    ${NEON_ENGINE_SOURCES}
+    "${CMAKE_SOURCE_DIR}/third_party/stb/stb_image.cpp")
 target_include_directories(neon_engine PUBLIC "${CMAKE_SOURCE_DIR}/engine")
+target_include_directories(neon_engine PRIVATE "${CMAKE_SOURCE_DIR}/third_party/stb")
 target_compile_features(neon_engine PUBLIC cxx_std_20)
 
 find_package(Threads REQUIRED)
@@ -69,16 +72,20 @@ if(NEON_BUILD_TESTS)
     target_include_directories(neon_tests PRIVATE
         "${CMAKE_SOURCE_DIR}/engine"
         "${CMAKE_SOURCE_DIR}/third_party/catch2")
+    target_compile_definitions(neon_tests PRIVATE
+        NEON_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(neon_tests PRIVATE neon_engine)
     add_test(NAME neon_tests COMMAND neon_tests)
     add_test(NAME neon_cli_version COMMAND neon --version)
     add_test(NAME neon_cli_doctor_json COMMAND neon doctor --json)
     add_test(NAME neon_physics_profile_json COMMAND neon physics profile --json)
     add_test(NAME neon_scene_validate COMMAND neon scene validate "${CMAKE_SOURCE_DIR}/tests/data/valid.scene.json" --json)
+    add_test(NAME neon_assets_validate COMMAND neon assets validate "${CMAKE_SOURCE_DIR}/tests/data" --json)
     set_tests_properties(neon_cli_version PROPERTIES PASS_REGULAR_EXPRESSION "NEON Engine")
     set_tests_properties(neon_cli_doctor_json PROPERTIES PASS_REGULAR_EXPRESSION "engine_version")
     set_tests_properties(neon_physics_profile_json PROPERTIES PASS_REGULAR_EXPRESSION "contact_pairs")
     set_tests_properties(neon_scene_validate PROPERTIES PASS_REGULAR_EXPRESSION "\"valid\": true")
+    set_tests_properties(neon_assets_validate PROPERTIES PASS_REGULAR_EXPRESSION "\"valid\": true")
 endif()
 
 # ---- Validation sample -------------------------------------------------------
