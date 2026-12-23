@@ -11,6 +11,8 @@ neon profile --cpu --json
 neon profile --cpu --csv
 neon physics profile
 neon physics profile --json
+neon scene create CityTest ./CityTest.scene.json
+neon scene validate ./CityTest.scene.json --json
 neon test
 neon test --all
 neon --help
@@ -26,9 +28,15 @@ neon --help
   reports frame time, active bodies, contact pairs, broadphase/narrowphase work,
   solver passes, CCD checks/hits, penetration, memory, and CPU profile data.
   `--json` emits the telemetry and profile as one machine-readable document.
+- `scene create <name> [path]` writes a real JSON scene with a root entity.
+  The default path is `<name>.scene.json`; existing files require `--force`.
+  `--json` reports the created path and entity count.
+- `scene validate [path]` loads and validates a scene, reporting duplicate or
+  missing names/transforms and non-finite values. The default path is
+  `scene.json`; `--json` provides a machine-readable validation result.
 - `test` locates the `neon_tests` executable beside `neon` and runs the complete
   Catch2 suite. `--all` is accepted as an explicit request for that same complete
   suite. Build with `NEON_BUILD_TESTS=ON` first.
 
-Planned project, asset, scene, general simulation, renderer, and audio commands
+Planned project, asset, general simulation, renderer, and audio commands
 will be added only with working implementations and documented exit behavior.

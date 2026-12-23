@@ -10,6 +10,7 @@
 #include "physics/physics_world.h"
 #include "profiling/profiler.h"
 #include "serialization/json.h"
+#include "scene/scene.h"
 
 #include <algorithm>
 #include <cmath>
@@ -77,6 +78,8 @@ void print_help() {
               << "  doctor [--json]           Inspect toolchain and host\n"
               << "  profile --cpu [--json|--csv]  Run a measured CPU profile\n"
               << "  physics profile [--json]  Run a measured physics simulation\n"
+              << "  scene create <name> [path]  Create a JSON scene\n"
+              << "  scene validate [path]       Validate a JSON scene\n"
               << "  test [--all]              Run the complete Catch2 suite\n"
               << "  -h, --help                Show this help\n";
 }
@@ -190,6 +193,99 @@ int profile(const std::vector<std::string>& args) {
         std::cerr << "neon: profile failed: " << exception.what() << '\n';
         return 1;
     }
+}
+
+int scene_command(const std::vector<std::string>& args) {
+    if (args.size() < 2)
+        return option_error("usage: neon scene create <name> [path] | neon scene validate [path]");
+
+    if (args[1] == "create") {
+        bool json_output = false;
+        bool force = false;
+        std::vector<std::string> positional;
+        for (size_t i = 2; i < args.size(); ++i) {
+            if (args[i] == "--json") json_output = true;
+            else if (args[i] == "--force") force = true;
+            else if (!args[i].empty() && args[i][0] == '-')
+                return option_error("unknown scene create option '" + args[i] + "'");
+            else positional.push_back(args[i]);
+        }
+        if (positional.empty() || positional.size() > 2)
+            return option_error("usage: neon scene create <name> [path] [--force] [--json]");
+        const std::string& name = positional[0];
+        const std::string path = positional.size() == 2 ? positional[1] : name + ".scene.json";
+        if (fs::exists(path) && !force)
+            return option_error("scene file already exists (use --force): " + path);
+
+        scene::Scene scene_value(name);
+        scene_value.create_entity("root");
+        std::string error;
+        if (!scene_value.save(path, &error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["path"] = json::Value(path);
+            root["name"] = json::Value(name);
+            root["entities"] = json::Value(static_cast<double>(scene_value.entity_count()));
+            root["created"] = json::Value(true);
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "Created scene '" << name << "' at " << path << " ("
+                      << scene_value.entity_count() << " entity)\n";
+        }
+        return 0;
+    }
+
+    if (args[1] == "validate") {
+        bool json_output = false;
+        std::vector<std::string> positional;
+        for (size_t i = 2; i < args.size(); ++i) {
+            if (args[i] == "--json") json_output = true;
+            else if (!args[i].empty() && args[i][0] == '-')
+                return option_error("unknown scene validate option '" + args[i] + "'");
+            else positional.push_back(args[i]);
+        }
+        if (positional.size() > 1)
+            return option_error("usage: neon scene validate [path] [--json]");
+        const std::string path = positional.empty() ? "scene.json" : positional[0];
+        scene::Scene scene_value;
+        std::string error;
+        if (!scene_value.load(path, &error)) {
+            if (json_output) {
+                json::Value root(json::Type::Object);
+                root["path"] = json::Value(path);
+                root["valid"] = json::Value(false);
+                root["error"] = json::Value(error);
+                std::cout << json::stringify(root, 2) << '\n';
+            } else {
+                std::cerr << "neon: " << error << '\n';
+            }
+            return 1;
+        }
+        std::vector<std::string> errors;
+        const bool valid = scene_value.validate(&errors);
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["path"] = json::Value(path);
+            root["name"] = json::Value(scene_value.name());
+            root["entities"] = json::Value(static_cast<double>(scene_value.entity_count()));
+            root["valid"] = json::Value(valid);
+            json::Value error_array(json::Type::Array);
+            for (const auto& message : errors) error_array.push_back(json::Value(message));
+            root["errors"] = std::move(error_array);
+            std::cout << json::stringify(root, 2) << '\n';
+        } else if (valid) {
+            std::cout << "Scene '" << scene_value.name() << "' is valid ("
+                      << scene_value.entity_count() << " entities)\n";
+        } else {
+            for (const auto& message : errors) std::cerr << "neon: " << message << '\n';
+        }
+        return valid ? 0 : 1;
+    }
+
+    return option_error("unknown scene command '" + args[1] + "'");
 }
 
 int physics_profile(const std::vector<std::string>& args) {
@@ -319,6 +415,7 @@ int run(const std::vector<std::string>& args) {
     if (command == "doctor") return doctor(args);
     if (command == "profile") return profile(args);
     if (command == "physics") return physics_profile(args);
+    if (command == "scene") return scene_command(args);
     if (command == "test") return test_command(args);
 
     std::cerr << "neon: unknown command '" << command << "'\n";

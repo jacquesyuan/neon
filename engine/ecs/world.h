@@ -116,6 +116,10 @@ public:
     Entity create_entity();
     void destroy_entity(Entity e);
     bool is_alive(Entity e) const;
+    std::vector<Entity> entities() const;
+    // Remove all entities and component stores while retaining systems. Entity
+    // generations are retained so stale handles cannot revive after reuse.
+    void clear();
 
     // Component attach / query. Components must be copyable and default
     // constructible when using the default add_component argument.

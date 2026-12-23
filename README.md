@@ -21,6 +21,7 @@ AAA engine or a graphics/physics/audio product.
 - Scoped CPU profiling, process telemetry, JSON export, and CSV export.
 - CPU sphere/plane physics with broadphase, narrowphase contacts, impulses,
   friction, raycasts, distance constraints, plane CCD, and measured telemetry.
+- Named ECS scenes with JSON save/load, validation, and scene management.
 - `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
@@ -64,6 +65,8 @@ warnings as errors. Tests and samples can be controlled with
 ./build/dev/neon profile --cpu
 ./build/dev/neon profile --cpu --csv
 ./build/dev/neon physics profile --json
+./build/dev/neon scene create CityTest ./CityTest.scene.json
+./build/dev/neon scene validate ./CityTest.scene.json --json
 ./build/dev/neon test --all
 ```
 
@@ -98,7 +101,7 @@ not a game.
 
 ## Roadmap
 
-1. Complete scene/world management and asset-format importers.
+1. Complete asset-format importers and large-world streaming.
 2. Extend physics with angular dynamics, arbitrary shapes, sphere-sphere CCD,
    joints, and broader collision/constraint coverage.
 3. Add vehicle, deformation, ragdoll, fluid, and particle simulations.

@@ -46,6 +46,24 @@ bool World::is_alive(Entity e) const {
            generations_[index] == e.generation();
 }
 
+std::vector<Entity> World::entities() const {
+    std::vector<Entity> result;
+    result.reserve(alive_count_);
+    for (u32 index = 0; index < generations_.size(); ++index) {
+        if (alive_[index] != 0) result.push_back(Entity{index, generations_[index]});
+    }
+    return result;
+}
+
+void World::clear() {
+    for (u32 index = 0; index < alive_.size(); ++index) alive_[index] = 0;
+    alive_count_ = 0;
+    free_indices_.clear();
+    free_indices_.reserve(alive_.size());
+    for (u32 index = 0; index < alive_.size(); ++index) free_indices_.push_back(index);
+    stores_.clear();
+}
+
 void World::update(f32 dt) {
     // Systems are expected not to add/remove systems during update. This keeps
     // iteration stable and makes system ordering deterministic.

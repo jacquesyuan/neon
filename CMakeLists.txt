@@ -74,9 +74,11 @@ if(NEON_BUILD_TESTS)
     add_test(NAME neon_cli_version COMMAND neon --version)
     add_test(NAME neon_cli_doctor_json COMMAND neon doctor --json)
     add_test(NAME neon_physics_profile_json COMMAND neon physics profile --json)
+    add_test(NAME neon_scene_validate COMMAND neon scene validate "${CMAKE_SOURCE_DIR}/tests/data/valid.scene.json" --json)
     set_tests_properties(neon_cli_version PROPERTIES PASS_REGULAR_EXPRESSION "NEON Engine")
     set_tests_properties(neon_cli_doctor_json PROPERTIES PASS_REGULAR_EXPRESSION "engine_version")
     set_tests_properties(neon_physics_profile_json PROPERTIES PASS_REGULAR_EXPRESSION "contact_pairs")
+    set_tests_properties(neon_scene_validate PROPERTIES PASS_REGULAR_EXPRESSION "\"valid\": true")
 endif()
 
 # ---- Validation sample -------------------------------------------------------

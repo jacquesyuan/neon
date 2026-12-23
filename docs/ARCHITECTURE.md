@@ -18,6 +18,7 @@ runtime dependency.
 | `engine/serialization` | Strict JSON and little-endian binary serialization | JSON CLI reports |
 | `engine/profiling` | Scoped CPU timings, process snapshots, JSON and CSV export | `neon profile --cpu` |
 | `engine/physics` | Sphere/plane dynamics, sweep-and-prune broadphase, impulses, raycasts, constraints, plane CCD, telemetry | `neon physics profile` |
+| `engine/scene` | Named ECS scenes, JSON save/load, validation, and scene management | `neon scene create`, `neon scene validate` |
 | `tools/neon-cli` | Headless command dispatcher and test-runner integration | `neon --help` |
 
 Views are synchronous and do not permit structural component changes during
