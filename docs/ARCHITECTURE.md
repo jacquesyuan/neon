@@ -21,17 +21,23 @@ runtime dependency.
 | `engine/scene` | Named ECS scenes, JSON save/load, validation, and scene management | `neon scene create`, `neon scene validate` |
 | `engine/assets` | OBJ/glTF/GLB/image/WAV/font/scene inspection, import, cooked containers, and manifests | `neon assets import`, `validate`, `cook`, `list` |
 | `engine/audio` | Procedural CPU synthesis, stereo spatial mixing, buses, occlusion, reverb, telemetry, and WAV export | `neon audio test`, `neon audio profile` |
+| `engine/ai` | Typed-blackboard behavior trees, grid A*, and crowd separation/steering with walkability checks | `neon ai test`, `neon ai profile` |
 | `tools/neon-cli` | Headless command dispatcher and test-runner integration | `neon --help` |
 
 Views are synchronous and do not permit structural component changes during
 iteration. Event publication is synchronous; payloads are borrowed for the
 duration of the callback. Resource handles use shared ownership so cache
-unloading does not invalidate live users.
+unloading does not invalidate live users. Behavior trees are reactive and retain
+no per-node running memory between ticks. Crowd steering supplies separation and
+axis-separated, swept grid walkability checks; it does not claim physical
+agent-agent collision resolution or navmesh path following.
 
 ## Current non-goals and explicit seams
 
-There is no GPU rendering backend, audio device backend, animation system, AI
-system, networking stack, or scripting runtime in this checkpoint. The physics
+There is no GPU rendering backend, audio device backend, animation system,
+networking stack, or scripting runtime in this checkpoint. AI is limited to
+reusable behavior trees, grid A*, and local crowd steering; it does not include
+navmesh generation, learned agents, or advanced decision making. The physics
 module is a sphere/plane foundation; angular dynamics, arbitrary shapes, and
 sphere-sphere CCD are not yet implemented. Asset cooking supports OBJ, glTF/GLB,
 PNG/JPEG/HDR, WAV, NEON scene JSON, and basic font metadata; it does not yet

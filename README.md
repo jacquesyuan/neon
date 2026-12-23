@@ -27,6 +27,9 @@ AAA engine or a graphics/physics/audio product.
 - CPU procedural/spatial audio with stereo mixing, distance attenuation, Doppler,
   panning, buses, physics/callback occlusion, feedback reverb, telemetry, and WAV
   export. Audio-device playback is not included.
+- Reusable behavior trees with a typed blackboard, grid A* navigation (Manhattan
+  and octile costs), and crowd steering with separation and swept walkability
+  checks. Advanced AI, navmesh generation, and learned agents are not included.
 - `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
@@ -78,6 +81,8 @@ warnings as errors. Tests and samples can be controlled with
 ./build/dev/neon assets list
 ./build/dev/neon audio test --output ./audio-test.wav --seconds 1
 ./build/dev/neon audio profile --json
+./build/dev/neon ai test --json
+./build/dev/neon ai profile --json
 ./build/dev/neon test --all
 ```
 
@@ -91,9 +96,9 @@ Run the validation sample with:
 ./build/dev/EngineValidation
 ```
 
-It exercises ECS updates, parallel jobs, sphere/plane physics, and CPU audio
-synthesis, then prints measured CPU timings and subsystem telemetry. It is a
-technical validation program, not a game.
+It exercises ECS updates, parallel jobs, sphere/plane physics, CPU audio
+synthesis, behavior trees, and A* navigation, then prints measured CPU timings
+and subsystem telemetry. It is a technical validation program, not a game.
 
 ## Known limitations
 
@@ -104,8 +109,10 @@ technical validation program, not a game.
   CCD, joints, soft bodies, vehicles, fluids, and particles remain roadmap items.
 - Audio currently synthesizes CPU buffers and exports WAV; it does not open an
   audio device, stream compressed formats, or provide environmental acoustics
-  beyond the simple feedback reverb. Animation, AI, world streaming, networking,
-  scripting, and plugin interfaces are roadmap items.
+  beyond the simple feedback reverb. AI currently provides behavior trees, grid
+  A*, and local crowd steering; navmesh generation, advanced decision making,
+  animation, world streaming, networking, scripting, and plugin interfaces remain
+  roadmap items.
 - Asset cooking currently supports the formats listed above. OBJ is triangulated
   and vertex-deduplicated; other formats retain their source payload in a
   versioned container. Texture compression, mesh optimization beyond OBJ
@@ -120,7 +127,7 @@ technical validation program, not a game.
 2. Extend physics with angular dynamics, arbitrary shapes, sphere-sphere CCD,
    joints, and broader collision/constraint coverage.
 3. Add vehicle, deformation, ragdoll, fluid, and particle simulations.
-4. Add audio-device backends, compressed audio, animation, and AI systems.
+4. Add audio-device backends, compressed audio, animation, and advanced AI.
 5. Add a real graphics backend and rendering diagnostics where hardware is
    available.
 6. Expand integration/performance tests, packaging, and release documentation.

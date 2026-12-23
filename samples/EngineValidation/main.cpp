@@ -1,5 +1,7 @@
 // CPU-side engine validation sample. This is intentionally not a game or a
-// rendering demo; it exercises the currently available ECS and job systems.
+// rendering demo; it exercises the currently available CPU engine subsystems.
+#include "ai/behavior_tree.h"
+#include "ai/navigation.h"
 #include "audio/audio_engine.h"
 #include "core/math/transform.h"
 #include "ecs/world.h"
@@ -10,6 +12,7 @@
 #include <cmath>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -82,19 +85,47 @@ int main() {
         const bool audio_valid = audio_buffer.peak > 0.0f && audio_buffer.rms > 0.0f &&
                                  audio_buffer.frames == 480;
 
+        neon::ai::NavigationGrid navigation_grid;
+        navigation_grid.resize(5, 5);
+        for (neon::usize y = 0; y < 4; ++y)
+            navigation_grid.set_cell(2, y, neon::ai::NavigationCell::Blocked);
+        neon::ai::NavigationGridNavigator navigator(navigation_grid);
+        neon::ai::NavigationPath navigation_path;
+        int behavior_actions = 0;
+        bool behavior_valid = false;
+        {
+            auto timer = profiler.scope("validation.ai_navigation");
+            navigation_path = navigator.find_path(0, 0, 4, 0);
+            neon::ai::Blackboard blackboard;
+            blackboard.set("ready", true);
+            std::vector<neon::ai::NodePtr> behavior_children;
+            behavior_children.push_back(std::make_unique<neon::ai::Condition>(
+                [](neon::ai::Blackboard& board) { return board.get_bool("ready"); }));
+            behavior_children.push_back(std::make_unique<neon::ai::Action>(
+                [&](neon::ai::Blackboard&) {
+                    ++behavior_actions;
+                    return neon::ai::NodeStatus::Success;
+                }));
+            neon::ai::BehaviorTree behavior_tree(
+                std::make_unique<neon::ai::Sequence>(std::move(behavior_children)));
+            behavior_valid = behavior_tree.tick(blackboard) == neon::ai::NodeStatus::Success;
+        }
+        const bool ai_valid = navigation_path.found && behavior_valid && behavior_actions == 1;
+
         float first_x = 0.0f;
         world.view<neon::math::Transform>([&](neon::ecs::Entity, neon::math::Transform& transform) {
             if (transform.position.x >= 0.0f && first_x == 0.0f) first_x = transform.position.x;
         });
         const bool valid = values.back() == 63 * 63 && std::isfinite(first_x) &&
-                           physics_valid && audio_valid;
-        std::cout << "NEON EngineValidation: CPU ECS + jobs + physics + audio checks\n"
+                           physics_valid && audio_valid && ai_valid;
+        std::cout << "NEON EngineValidation: CPU ECS + jobs + physics + audio + AI checks\n"
                   << "Entities: " << world.living_entity_count() << "\n"
                   << "Parallel checksum: " << values.back() << "\n"
                   << "Physics body Y: " << (settled_body ? settled_body->position.y : -1.0f) << "\n"
                   << "Physics contacts: " << physics.telemetry().contact_pairs << "\n"
                   << "Audio RMS / peak: " << audio_buffer.rms << " / " << audio_buffer.peak << "\n"
-                  << "Rendering/device audio backends: not configured; CPU audio synthesis checked\n"
+                  << "AI path points: " << navigation_path.points.size() << "\n"
+                  << "Rendering/device audio backends: not configured; CPU audio and AI checks completed\n"
                   << "\n" << profiler.to_csv();
         return valid ? 0 : 1;
     } catch (const std::exception& exception) {

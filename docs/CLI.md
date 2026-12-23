@@ -19,6 +19,8 @@ neon assets cook ./tests/data --output ./cooked --manifest ./assets.manifest.jso
 neon assets list --manifest ./assets.manifest.json --json
 neon audio test --output ./audio-test.wav --seconds 1
 neon audio profile --json
+neon ai test --json
+neon ai profile --json
 neon test
 neon test --all
 neon --help
@@ -63,10 +65,17 @@ neon --help
 - `audio profile [--json]` benchmarks 32 procedural sources across 120 stereo
   buffers and reports measured mix time, frames, RMS/peak, clipping, and CPU
   profile data. It also does not open an audio device.
+- `ai test [--json]` executes a real behavior-tree sequence and an A* query around
+  blocked cells. It reports the behavior status, action count, path length, and
+  expanded-node count; a failed check returns nonzero.
+- `ai profile [--json]` benchmarks 32 A* queries on an obstacle grid and 60 crowd
+  steering steps for 16 agents. JSON includes path/expansion telemetry, crowd
+  collision-avoidance counts, and measured CPU profile data. This is CPU AI
+  foundation profiling, not a learned-agent or navmesh benchmark.
 - `test` locates the `neon_tests` executable beside `neon` and runs the complete
   Catch2 suite. `--all` is accepted as an explicit request for that same complete
   suite. Build with `NEON_BUILD_TESTS=ON` first.
 
-Planned project, remaining asset formats, general simulation, renderer, and
-audio-device commands
+Planned project, remaining asset formats, general simulation, renderer,
+audio-device, and advanced-AI commands
 will be added only with working implementations and documented exit behavior.

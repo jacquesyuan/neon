@@ -1,0 +1,439 @@
+#include "ai/navigation.h"
+
+#include "core/math/vec.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <queue>
+#include <stdexcept>
+
+namespace neon {
+namespace ai {
+namespace {
+
+constexpr f32 kEpsilon = 1.0e-6f;
+constexpr f32 kSqrtTwo = 1.4142135623730951f;
+
+f32 length_squared(const math::Vec3& value) {
+    return value.length_sq();
+}
+
+bool finite_vector(const math::Vec3& value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+math::Vec3 normalized_or_zero(const math::Vec3& value) {
+    const f32 squared = length_squared(value);
+    if (!std::isfinite(squared) || squared <= kEpsilon * kEpsilon) return {};
+    return value / std::sqrt(squared);
+}
+
+f32 octile_distance(usize from_x, usize from_y, usize to_x, usize to_y) {
+    const f32 dx = std::abs(static_cast<f32>(to_x) - static_cast<f32>(from_x));
+    const f32 dy = std::abs(static_cast<f32>(to_y) - static_cast<f32>(from_y));
+    return dx + dy + (kSqrtTwo - 2.0f) * std::min(dx, dy);
+}
+
+bool world_cell(const math::Vec3& world, const NavigationGrid& grid, usize& x, usize& y) {
+    if (!grid.valid() || !finite_vector(world)) return false;
+    const math::Vec3 relative = world - grid.origin;
+    const f64 gx = std::floor(static_cast<f64>(relative.x) / grid.cell_size);
+    const f64 gy = std::floor(static_cast<f64>(relative.z) / grid.cell_size);
+    if (gx < 0.0 || gy < 0.0 || gx >= static_cast<f64>(grid.width) ||
+        gy >= static_cast<f64>(grid.height)) return false;
+    x = static_cast<usize>(gx);
+    y = static_cast<usize>(gy);
+    return true;
+}
+
+bool circle_intersects_cell(const math::Vec3& position, f32 radius, usize x, usize y,
+                            const NavigationGrid& grid) {
+    const f32 min_x = grid.origin.x + static_cast<f32>(x) * grid.cell_size;
+    const f32 min_z = grid.origin.z + static_cast<f32>(y) * grid.cell_size;
+    const f32 max_x = min_x + grid.cell_size;
+    const f32 max_z = min_z + grid.cell_size;
+    const f32 closest_x = std::clamp(position.x, min_x, max_x);
+    const f32 closest_z = std::clamp(position.z, min_z, max_z);
+    const f32 dx = position.x - closest_x;
+    const f32 dz = position.z - closest_z;
+    return dx * dx + dz * dz < radius * radius;
+}
+
+bool position_is_walkable(const math::Vec3& position, f32 radius, const NavigationGrid& grid) {
+    if (!grid.valid() || !std::isfinite(radius) || radius < 0.0f || !finite_vector(position)) return false;
+    usize center_x = 0;
+    usize center_y = 0;
+    if (!world_cell(position, grid, center_x, center_y)) return false;
+    if (radius == 0.0f) return grid.walkable(center_x, center_y);
+
+    // Keep the complete agent circle inside the grid. Doing this before
+    // converting coordinates to integers also avoids out-of-range casts for
+    // extreme caller-provided radii.
+    const f64 grid_width = static_cast<f64>(grid.width) * grid.cell_size;
+    const f64 grid_height = static_cast<f64>(grid.height) * grid.cell_size;
+    if (static_cast<f64>(position.x) - radius < static_cast<f64>(grid.origin.x) ||
+        static_cast<f64>(position.x) + radius > static_cast<f64>(grid.origin.x) + grid_width ||
+        static_cast<f64>(position.z) - radius < static_cast<f64>(grid.origin.z) ||
+        static_cast<f64>(position.z) + radius > static_cast<f64>(grid.origin.z) + grid_height)
+        return false;
+
+    const f32 min_world_x = position.x - radius;
+    const f32 min_world_z = position.z - radius;
+    const f32 max_world_x = position.x + radius;
+    const f32 max_world_z = position.z + radius;
+    const auto to_cell = [&](f32 world, f32 origin) {
+        return static_cast<std::ptrdiff_t>(std::floor(static_cast<f64>(world - origin) / grid.cell_size));
+    };
+    const std::ptrdiff_t min_x = to_cell(min_world_x, grid.origin.x);
+    const std::ptrdiff_t max_x = to_cell(max_world_x, grid.origin.x);
+    const std::ptrdiff_t min_y = to_cell(min_world_z, grid.origin.z);
+    const std::ptrdiff_t max_y = to_cell(max_world_z, grid.origin.z);
+    for (std::ptrdiff_t y = min_y; y <= max_y; ++y) {
+        for (std::ptrdiff_t x = min_x; x <= max_x; ++x) {
+            if (x < 0 || y < 0 || x >= static_cast<std::ptrdiff_t>(grid.width) ||
+                y >= static_cast<std::ptrdiff_t>(grid.height)) return false;
+            const usize ux = static_cast<usize>(x);
+            const usize uy = static_cast<usize>(y);
+            if (!grid.walkable(ux, uy) &&
+                circle_intersects_cell(position, radius, ux, uy, grid)) return false;
+        }
+    }
+    return true;
+}
+
+bool segment_is_walkable(const math::Vec3& start, const math::Vec3& end, f32 radius,
+                         const NavigationGrid& grid) {
+    if (!position_is_walkable(start, radius, grid) || !position_is_walkable(end, radius, grid))
+        return false;
+    const f32 distance = (end - start).length();
+    if (!std::isfinite(distance)) return false;
+    const f64 diagonal = std::sqrt(
+        std::pow(static_cast<f64>(grid.width) * grid.cell_size, 2.0) +
+        std::pow(static_cast<f64>(grid.height) * grid.cell_size, 2.0));
+    if (static_cast<f64>(distance) > diagonal + 1.0) return false;
+    const f64 step_size = std::max(1.0e-4, static_cast<f64>(grid.cell_size) * 0.25);
+    const usize steps = std::max<usize>(1, static_cast<usize>(std::ceil(distance / step_size)));
+    for (usize step = 1; step < steps; ++step) {
+        const f32 t = static_cast<f32>(static_cast<f64>(step) / static_cast<f64>(steps));
+        if (!position_is_walkable(start + (end - start) * t, radius, grid)) return false;
+    }
+    return true;
+}
+
+struct QueueItem {
+    f32 priority = 0.0f;
+    f32 cost = 0.0f;
+    usize index = 0;
+};
+
+struct QueueCompare {
+    bool operator()(const QueueItem& left, const QueueItem& right) const {
+        return left.priority > right.priority;
+    }
+};
+
+} // namespace
+
+usize NavigationGrid::index(usize x, usize y) const {
+    if (!in_bounds(x, y)) throw std::out_of_range("navigation cell is out of bounds");
+    const usize cell_index = y * width + x;
+    if (cell_index >= cells.size()) throw std::out_of_range("navigation cell storage is not allocated");
+    return cell_index;
+}
+
+bool NavigationGrid::valid() const {
+    return width > 0 && height > 0 && width <= std::numeric_limits<usize>::max() / height &&
+           std::isfinite(cell_size) && cell_size > 0.0f && finite_vector(origin) &&
+           cells.size() == width * height;
+}
+
+bool NavigationGrid::in_bounds(usize x, usize y) const {
+    return x < width && y < height;
+}
+
+bool NavigationGrid::walkable(usize x, usize y) const {
+    if (!in_bounds(x, y)) return false;
+    const usize cell_index = y * width + x;
+    return cell_index < cells.size() && cells[cell_index] == NavigationCell::Walkable;
+}
+
+void NavigationGrid::set_cell(usize x, usize y, NavigationCell cell) {
+    if (cell != NavigationCell::Walkable && cell != NavigationCell::Blocked)
+        throw std::invalid_argument("invalid navigation cell value");
+    cells[index(x, y)] = cell;
+}
+
+void NavigationGrid::resize(usize new_width, usize new_height, f32 new_cell_size,
+                            const math::Vec3& new_origin) {
+    if (new_width == 0 || new_height == 0 ||
+        new_width > std::numeric_limits<usize>::max() / new_height ||
+        !std::isfinite(new_cell_size) || new_cell_size <= 0.0f || !finite_vector(new_origin))
+        throw std::invalid_argument("invalid navigation grid dimensions");
+    width = new_width;
+    height = new_height;
+    cell_size = new_cell_size;
+    origin = new_origin;
+    cells.assign(width * height, NavigationCell::Walkable);
+}
+
+NavigationGridNavigator::NavigationGridNavigator(const NavigationGrid& grid) : grid_(grid) {
+    if (!grid_.valid()) throw std::invalid_argument("navigation grid is invalid");
+}
+
+void NavigationGridNavigator::set_grid(const NavigationGrid& grid) {
+    if (!grid.valid()) throw std::invalid_argument("navigation grid is invalid");
+    grid_ = grid;
+}
+
+NavigationPath NavigationGridNavigator::find_path(const math::Vec3& start,
+                                                  const math::Vec3& goal,
+                                                  PathFindingSettings settings) const {
+    if (!grid_.valid()) throw std::runtime_error("navigation grid is invalid");
+    if (!finite_vector(start) || !finite_vector(goal))
+        throw std::invalid_argument("path endpoints must be finite");
+    usize start_x = 0;
+    usize start_y = 0;
+    usize goal_x = 0;
+    usize goal_y = 0;
+    if (!world_cell(start, grid_, start_x, start_y) || !world_cell(goal, grid_, goal_x, goal_y))
+        return {};
+    return find_path(start_x, start_y, goal_x, goal_y, settings);
+}
+
+NavigationPath NavigationGridNavigator::find_path(usize start_x, usize start_y,
+                                                  usize goal_x, usize goal_y,
+                                                  PathFindingSettings settings) const {
+    NavigationPath path;
+    if (!grid_.valid()) throw std::runtime_error("navigation grid is invalid");
+    if (settings.cost != PathCost::Manhattan && settings.cost != PathCost::Octile)
+        throw std::invalid_argument("invalid path cost mode");
+    if (!grid_.walkable(start_x, start_y) || !grid_.walkable(goal_x, goal_y)) return path;
+
+    const usize start_index = grid_.index(start_x, start_y);
+    const usize goal_index = grid_.index(goal_x, goal_y);
+    constexpr f32 infinity = std::numeric_limits<f32>::infinity();
+    std::vector<f32> costs(grid_.cells.size(), infinity);
+    std::vector<usize> parents(grid_.cells.size(), grid_.cells.size());
+    std::vector<bool> closed(grid_.cells.size(), false);
+    std::priority_queue<QueueItem, std::vector<QueueItem>, QueueCompare> open;
+    const auto heuristic = [&](usize cell) {
+        const usize x = cell % grid_.width;
+        const usize y = cell / grid_.width;
+        if (settings.cost == PathCost::Manhattan) {
+            return static_cast<f32>(std::abs(static_cast<std::ptrdiff_t>(x) - static_cast<std::ptrdiff_t>(goal_x)) +
+                                    std::abs(static_cast<std::ptrdiff_t>(y) - static_cast<std::ptrdiff_t>(goal_y)));
+        }
+        return octile_distance(x, y, goal_x, goal_y);
+    };
+    costs[start_index] = 0.0f;
+    open.push({heuristic(start_index), 0.0f, start_index});
+
+    constexpr std::ptrdiff_t directions[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1},
+                                        {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    while (!open.empty()) {
+        const QueueItem current = open.top();
+        open.pop();
+        if (closed[current.index] || current.cost != costs[current.index]) continue;
+        closed[current.index] = true;
+        ++path.visited_nodes;
+        if (settings.maximum_expansions != 0 && path.visited_nodes > settings.maximum_expansions) {
+            path.found = false;
+            path.points.clear();
+            return path;
+        }
+        if (current.index == goal_index) {
+            path.found = true;
+            std::vector<NavigationPathPoint> reversed;
+            usize cursor = goal_index;
+            while (true) {
+                const usize x = cursor % grid_.width;
+                const usize y = cursor / grid_.width;
+                reversed.push_back({x, y, grid_to_world(x, y, grid_)});
+                if (cursor == start_index) break;
+                cursor = parents[cursor];
+                if (cursor == grid_.cells.size()) {
+                    path.found = false;
+                    reversed.clear();
+                    break;
+                }
+            }
+            path.points.assign(reversed.rbegin(), reversed.rend());
+            return path;
+        }
+
+        const std::ptrdiff_t x = static_cast<std::ptrdiff_t>(current.index % grid_.width);
+        const std::ptrdiff_t y = static_cast<std::ptrdiff_t>(current.index / grid_.width);
+        const usize direction_count = settings.cost == PathCost::Manhattan ? 4 : 8;
+        for (usize direction_index = 0; direction_index < direction_count; ++direction_index) {
+            const std::ptrdiff_t dx = directions[direction_index][0];
+            const std::ptrdiff_t dy = directions[direction_index][1];
+            const std::ptrdiff_t next_x = x + dx;
+            const std::ptrdiff_t next_y = y + dy;
+            if (next_x < 0 || next_y < 0 || next_x >= static_cast<std::ptrdiff_t>(grid_.width) ||
+                next_y >= static_cast<std::ptrdiff_t>(grid_.height)) continue;
+            const usize nx = static_cast<usize>(next_x);
+            const usize ny = static_cast<usize>(next_y);
+            if (!grid_.walkable(nx, ny)) continue;
+            if (dx != 0 && dy != 0 &&
+                (!grid_.walkable(static_cast<usize>(x + dx), static_cast<usize>(y)) ||
+                 !grid_.walkable(static_cast<usize>(x), static_cast<usize>(y + dy))))
+                continue;
+            const usize neighbor = grid_.index(nx, ny);
+            if (closed[neighbor]) continue;
+            const f32 step_cost = dx != 0 && dy != 0 ? kSqrtTwo : 1.0f;
+            const f32 candidate = costs[current.index] + step_cost;
+            if (candidate < costs[neighbor]) {
+                costs[neighbor] = candidate;
+                parents[neighbor] = current.index;
+                open.push({candidate + heuristic(neighbor), candidate, neighbor});
+            }
+        }
+    }
+    return path;
+}
+
+usize world_to_grid(const math::Vec3& world, const NavigationGrid& grid) {
+    usize x = 0;
+    usize y = 0;
+    if (!world_cell(world, grid, x, y)) throw std::out_of_range("world position is outside the navigation grid");
+    return grid.index(x, y);
+}
+
+math::Vec3 grid_to_world(usize x, usize y, const NavigationGrid& grid) {
+    if (!grid.in_bounds(x, y)) throw std::out_of_range("grid cell is outside navigation grid");
+    return grid.origin + math::Vec3((static_cast<f32>(x) + 0.5f) * grid.cell_size, 0.0f,
+                                    (static_cast<f32>(y) + 0.5f) * grid.cell_size);
+}
+
+CrowdSimulator::CrowdSimulator(const NavigationGrid& grid) : navigator_(grid) {}
+
+void CrowdSimulator::set_grid(const NavigationGrid& grid) {
+    navigator_.set_grid(grid);
+}
+
+void CrowdSimulator::add_agent(const CrowdAgentInput& input) {
+    if (!finite_vector(input.position) || !finite_vector(input.velocity) || !finite_vector(input.target) ||
+        !std::isfinite(input.radius) || input.radius < 0.0f || !std::isfinite(input.maximum_speed) ||
+        input.maximum_speed < 0.0f || !std::isfinite(input.steering_gain) || input.steering_gain < 0.0f)
+        throw std::invalid_argument("invalid crowd agent input");
+    usize x = 0;
+    usize y = 0;
+    if (!world_cell(input.position, navigator_.grid(), x, y) || !navigator_.grid().walkable(x, y))
+        throw std::invalid_argument("crowd agent starts outside a walkable navigation cell");
+    if (!position_is_walkable(input.position, input.radius, navigator_.grid()))
+        throw std::invalid_argument("crowd agent overlaps a blocked navigation cell");
+    agents_.push_back({x, y, input.position, input.velocity, input.target, input.radius,
+                       input.maximum_speed, input.steering_gain, AgentMoveState::Idle});
+}
+
+CrowdStepResult CrowdSimulator::step(const CrowdSteeringSettings& settings) {
+    if (!navigator_.grid().valid() || !std::isfinite(settings.delta_seconds) || settings.delta_seconds <= 0.0f ||
+        !std::isfinite(settings.separation_radius) || settings.separation_radius <= 0.0f ||
+        !std::isfinite(settings.separation_strength) || settings.separation_strength < 0.0f ||
+        !std::isfinite(settings.maximum_acceleration) || settings.maximum_acceleration < 0.0f)
+        throw std::invalid_argument("invalid crowd steering settings");
+
+    CrowdStepResult result;
+    result.agents = agents_;
+    for (usize i = 0; i < agents_.size(); ++i) {
+        CrowdAgent& agent = result.agents[i];
+        const math::Vec3 to_target = agent.target - agent.position;
+        const f32 target_distance = std::sqrt(std::max(0.0f, length_squared(to_target)));
+        const f32 arrival_radius = std::max(0.05f, agent.radius);
+        bool blocked = false;
+        if (target_distance <= arrival_radius || agent.maximum_speed == 0.0f || agent.steering_gain == 0.0f) {
+            agent.velocity = {};
+            agent.state = AgentMoveState::Idle;
+            continue;
+        }
+
+        const f32 arrival_speed = std::min(agent.maximum_speed, target_distance / settings.delta_seconds);
+        math::Vec3 desired = normalized_or_zero(to_target) * arrival_speed;
+        math::Vec3 separation;
+        for (usize j = 0; j < result.agents.size(); ++j) {
+            if (i == j) continue;
+            math::Vec3 offset = agent.position - result.agents[j].position;
+            f32 distance_squared = length_squared(offset);
+            f32 distance = std::sqrt(std::max(0.0f, distance_squared));
+            f32 weight = 0.0f;
+            if (distance <= kEpsilon) {
+                offset = i < j ? math::Vec3(-1.0f, 0.0f, 0.0f) : math::Vec3(1.0f, 0.0f, 0.0f);
+                distance = 0.0f;
+                weight = 1.0f;
+            } else if (distance < settings.separation_radius) {
+                weight = (settings.separation_radius - distance) / settings.separation_radius;
+            }
+            if (weight > 0.0f) {
+                separation += normalized_or_zero(offset) * weight;
+                ++result.collisions_avoided;
+            }
+        }
+        desired += separation * settings.separation_strength * agent.maximum_speed;
+        if (desired.length() > agent.maximum_speed) desired = normalized_or_zero(desired) * agent.maximum_speed;
+        desired *= agent.steering_gain;
+        if (desired.length() > agent.maximum_speed) desired = normalized_or_zero(desired) * agent.maximum_speed;
+
+        math::Vec3 acceleration = desired - agent.velocity;
+        if (acceleration.length() > settings.maximum_acceleration)
+            acceleration = normalized_or_zero(acceleration) * settings.maximum_acceleration;
+        agent.velocity += acceleration * settings.delta_seconds;
+        if (agent.velocity.length() > agent.maximum_speed)
+            agent.velocity = normalized_or_zero(agent.velocity) * agent.maximum_speed;
+
+        const math::Vec3 old_position = agent.position;
+        math::Vec3 candidate = old_position;
+        candidate.x += agent.velocity.x * settings.delta_seconds;
+        if (segment_is_walkable(old_position, candidate, agent.radius, navigator_.grid())) {
+            agent.position = candidate;
+        } else {
+            agent.velocity.x = 0.0f;
+            blocked = true;
+        }
+        candidate = agent.position;
+        candidate.z += agent.velocity.z * settings.delta_seconds;
+        if (segment_is_walkable(agent.position, candidate, agent.radius, navigator_.grid())) {
+            agent.position = candidate;
+        } else {
+            agent.velocity.z = 0.0f;
+            blocked = true;
+        }
+        if (agent.position == old_position && length_squared(agent.velocity) <= kEpsilon * kEpsilon)
+            agent.velocity = {};
+        usize next_x = agent.navigation_x;
+        usize next_y = agent.navigation_y;
+        if (!world_cell(agent.position, navigator_.grid(), next_x, next_y) ||
+            !navigator_.grid().walkable(next_x, next_y)) {
+            agent.velocity = {};
+            blocked = true;
+        } else {
+            agent.navigation_x = next_x;
+            agent.navigation_y = next_y;
+        }
+        agent.state = blocked ? AgentMoveState::Blocked :
+                      (length_squared(agent.velocity) > kEpsilon * kEpsilon ? AgentMoveState::Moving
+                                                                          : AgentMoveState::Idle);
+    }
+    agents_ = result.agents;
+    return result;
+}
+
+void CrowdSimulator::synchronize(const std::vector<CrowdAgent>& agents) {
+    for (const auto& agent : agents) {
+        if (agent.navigation_x >= navigator_.grid().width || agent.navigation_y >= navigator_.grid().height ||
+            !navigator_.grid().walkable(agent.navigation_x, agent.navigation_y) ||
+            !finite_vector(agent.position) || !finite_vector(agent.velocity) || !finite_vector(agent.target) ||
+            !std::isfinite(agent.radius) || agent.radius < 0.0f || !std::isfinite(agent.maximum_speed) ||
+            agent.maximum_speed < 0.0f || !std::isfinite(agent.steering_gain) || agent.steering_gain < 0.0f)
+            throw std::invalid_argument("invalid synchronized crowd agent");
+        usize x = 0;
+        usize y = 0;
+        if (!world_cell(agent.position, navigator_.grid(), x, y) || x != agent.navigation_x ||
+            y != agent.navigation_y || !position_is_walkable(agent.position, agent.radius, navigator_.grid()))
+            throw std::invalid_argument("synchronized crowd agent is outside its walkable cell");
+    }
+    agents_ = agents;
+}
+
+} // namespace ai
+} // namespace neon

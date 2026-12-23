@@ -1,5 +1,7 @@
 #include "cli.h"
 
+#include "ai/behavior_tree.h"
+#include "ai/navigation.h"
 #include "assets/asset_pipeline.h"
 #include "audio/audio_engine.h"
 #include "core/log.h"
@@ -21,6 +23,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -90,6 +93,8 @@ void print_help() {
               << "  assets list                 List manifest records\n"
               << "  audio test [--output path]  Synthesize a spatial test WAV\n"
               << "  audio profile [--json]      Benchmark CPU spatial mixing\n"
+              << "  ai test [--json]            Check behavior trees and A* navigation\n"
+              << "  ai profile [--json]         Benchmark A* queries and crowd steering\n"
               << "  test [--all]              Run the complete Catch2 suite\n"
               << "  -h, --help                Show this help\n";
 }
@@ -575,6 +580,132 @@ int audio_command(const std::vector<std::string>& args) {
     return option_error("unknown audio command '" + args[1] + "'");
 }
 
+int ai_test_command(const std::vector<std::string>& args) {
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown ai test option '" + args[i] + "'");
+    }
+    try {
+        ai::Blackboard blackboard;
+        blackboard.set("alerted", true);
+        int actions = 0;
+        std::vector<ai::NodePtr> children;
+        children.push_back(std::make_unique<ai::Condition>(
+            [](ai::Blackboard& board) { return board.get_bool("alerted"); }));
+        children.push_back(std::make_unique<ai::Action>(
+            [&](ai::Blackboard&) {
+                ++actions;
+                return ai::NodeStatus::Success;
+            }));
+        ai::BehaviorTree tree(std::make_unique<ai::Sequence>(std::move(children)));
+        const ai::NodeStatus behavior_status = tree.tick(blackboard);
+
+        ai::NavigationGrid grid;
+        grid.resize(7, 7);
+        for (usize y = 0; y < 6; ++y) grid.set_cell(3, y, ai::NavigationCell::Blocked);
+        ai::NavigationGridNavigator navigator(grid);
+        const auto path = navigator.find_path(0, 3, 6, 3);
+        const bool valid = behavior_status == ai::NodeStatus::Success && actions == 1 && path.found;
+        if (!valid) {
+            std::cerr << "neon: AI test failed: behavior or navigation check did not pass\n";
+            return 1;
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("ai.test");
+            root["behavior_status"] = json::Value("success");
+            root["actions_executed"] = json::Value(actions);
+            root["path_found"] = json::Value(path.found);
+            root["path_points"] = json::Value(static_cast<double>(path.points.size()));
+            root["visited_nodes"] = json::Value(static_cast<double>(path.visited_nodes));
+            root["scope"] = json::Value("CPU behavior trees and grid A*; no AI device or game script required");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "AI test passed\n"
+                      << "  Behavior actions : " << actions << "\n"
+                      << "  A* path          : " << path.points.size() << " points\n"
+                      << "  Expanded nodes   : " << path.visited_nodes << "\n";
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: AI test failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int ai_profile_command(const std::vector<std::string>& args) {
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown ai profile option '" + args[i] + "'");
+    }
+    try {
+        ai::NavigationGrid grid;
+        grid.resize(24, 24);
+        for (usize y = 0; y < 23; ++y) grid.set_cell(12, y, ai::NavigationCell::Blocked);
+        ai::NavigationGridNavigator navigator(grid);
+        profiling::Profiler profiler;
+        ai::NavigationPath last_path;
+        constexpr usize query_count = 32;
+        {
+            auto timer = profiler.scope("ai.astar");
+            for (usize i = 0; i < query_count; ++i) last_path = navigator.find_path(0, 0, 23, 23);
+        }
+        if (!last_path.found) return option_error("AI profile could not find its test path");
+
+        ai::CrowdSimulator crowd(grid);
+        constexpr usize agent_count = 16;
+        for (usize i = 0; i < agent_count; ++i) {
+            ai::CrowdAgentInput input;
+            input.position = ai::grid_to_world(2 + i % 6, 2 + i / 6, grid);
+            input.target = ai::grid_to_world(20, 2 + i % 6, grid);
+            input.radius = 0.1f;
+            input.maximum_speed = 2.0f;
+            crowd.add_agent(input);
+        }
+        ai::CrowdSteeringSettings steering;
+        steering.delta_seconds = 1.0f / 60.0f;
+        constexpr usize crowd_steps = 60;
+        ai::CrowdStepResult last_crowd;
+        {
+            auto timer = profiler.scope("ai.crowd_steering");
+            for (usize i = 0; i < crowd_steps; ++i) last_crowd = crowd.step(steering);
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("ai.profile");
+            root["astar_queries"] = json::Value(static_cast<double>(query_count));
+            root["path_found"] = json::Value(last_path.found);
+            root["path_points"] = json::Value(static_cast<double>(last_path.points.size()));
+            root["visited_nodes"] = json::Value(static_cast<double>(last_path.visited_nodes));
+            root["crowd_agents"] = json::Value(static_cast<double>(agent_count));
+            root["crowd_steps"] = json::Value(static_cast<double>(crowd_steps));
+            root["collisions_avoided"] = json::Value(static_cast<double>(last_crowd.collisions_avoided));
+            root["profile"] = json::parse(profiler.to_json());
+            root["scope"] = json::Value("CPU navigation and steering; no AI device or game script required");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "AI profile (32 A* queries, 16 agents, 60 crowd steps)\n"
+                      << "  Path points      : " << last_path.points.size() << "\n"
+                      << "  Expanded nodes   : " << last_path.visited_nodes << "\n"
+                      << "  Collisions avoided: " << last_crowd.collisions_avoided << "\n\n";
+            print_profile_text(profiler);
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: AI profile failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int ai_command(const std::vector<std::string>& args) {
+    if (args.size() < 2) return option_error("usage: neon ai <test|profile> [--json]");
+    if (args[1] == "test") return ai_test_command(args);
+    if (args[1] == "profile") return ai_profile_command(args);
+    return option_error("unknown ai command '" + args[1] + "'");
+}
+
 int scene_command(const std::vector<std::string>& args) {
     if (args.size() < 2)
         return option_error("usage: neon scene create <name> [path] | neon scene validate [path]");
@@ -798,6 +929,7 @@ int run(const std::vector<std::string>& args) {
     if (command == "scene") return scene_command(args);
     if (command == "assets") return assets_command(args);
     if (command == "audio") return audio_command(args);
+    if (command == "ai") return ai_command(args);
     if (command == "test") return test_command(args);
 
     std::cerr << "neon: unknown command '" << command << "'\n";
