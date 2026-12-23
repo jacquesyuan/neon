@@ -1,5 +1,6 @@
 // CPU-side engine validation sample. This is intentionally not a game or a
 // rendering demo; it exercises the currently available ECS and job systems.
+#include "audio/audio_engine.h"
 #include "core/math/transform.h"
 #include "ecs/world.h"
 #include "jobs/job_system.h"
@@ -68,17 +69,32 @@ int main() {
         const bool physics_valid = settled_body && settled_body->position.y >= 0.4f &&
                                    std::isfinite(settled_body->position.y);
 
+        neon::audio::AudioEngine audio(48000);
+        neon::audio::SoundSource audio_source;
+        audio_source.position = neon::math::Vec3(2.0f, 0.0f, 0.0f);
+        audio_source.waveform = neon::audio::Waveform::Square;
+        audio.add_source(audio_source);
+        neon::audio::AudioBuffer audio_buffer;
+        {
+            auto timer = profiler.scope("validation.audio_mix");
+            audio_buffer = audio.render(480);
+        }
+        const bool audio_valid = audio_buffer.peak > 0.0f && audio_buffer.rms > 0.0f &&
+                                 audio_buffer.frames == 480;
+
         float first_x = 0.0f;
         world.view<neon::math::Transform>([&](neon::ecs::Entity, neon::math::Transform& transform) {
             if (transform.position.x >= 0.0f && first_x == 0.0f) first_x = transform.position.x;
         });
-        const bool valid = values.back() == 63 * 63 && std::isfinite(first_x) && physics_valid;
-        std::cout << "NEON EngineValidation: CPU ECS + jobs + physics checks\n"
+        const bool valid = values.back() == 63 * 63 && std::isfinite(first_x) &&
+                           physics_valid && audio_valid;
+        std::cout << "NEON EngineValidation: CPU ECS + jobs + physics + audio checks\n"
                   << "Entities: " << world.living_entity_count() << "\n"
                   << "Parallel checksum: " << values.back() << "\n"
                   << "Physics body Y: " << (settled_body ? settled_body->position.y : -1.0f) << "\n"
                   << "Physics contacts: " << physics.telemetry().contact_pairs << "\n"
-                  << "Rendering/audio backends: not configured in this sample\n"
+                  << "Audio RMS / peak: " << audio_buffer.rms << " / " << audio_buffer.peak << "\n"
+                  << "Rendering/device audio backends: not configured; CPU audio synthesis checked\n"
                   << "\n" << profiler.to_csv();
         return valid ? 0 : 1;
     } catch (const std::exception& exception) {

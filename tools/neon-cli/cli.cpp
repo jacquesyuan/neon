@@ -1,6 +1,7 @@
 #include "cli.h"
 
 #include "assets/asset_pipeline.h"
+#include "audio/audio_engine.h"
 #include "core/log.h"
 #include "core/math/transform.h"
 #include "core/platform/fs.h"
@@ -14,6 +15,7 @@
 #include "scene/scene.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
@@ -86,6 +88,8 @@ void print_help() {
               << "  assets validate [path]      Validate assets or an asset directory\n"
               << "  assets cook <path>          Cook assets into NEON containers\n"
               << "  assets list                 List manifest records\n"
+              << "  audio test [--output path]  Synthesize a spatial test WAV\n"
+              << "  audio profile [--json]      Benchmark CPU spatial mixing\n"
               << "  test [--all]              Run the complete Catch2 suite\n"
               << "  -h, --help                Show this help\n";
 }
@@ -433,6 +437,144 @@ int assets_command(const std::vector<std::string>& args) {
     return result.errors.empty() ? 0 : 1;
 }
 
+int audio_test_command(const std::vector<std::string>& args) {
+    std::string output = "neon_audio_test.wav";
+    double seconds = 1.0;
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") {
+            json_output = true;
+        } else if (args[i] == "--output" || args[i] == "--seconds") {
+            if (i + 1 >= args.size()) return option_error(args[i] + " requires a value");
+            const std::string value = args[++i];
+            if (args[i - 1] == "--output") {
+                output = value;
+            } else {
+                errno = 0;
+                char* end = nullptr;
+                seconds = std::strtod(value.c_str(), &end);
+                if (errno == ERANGE || end == value.c_str() || !end || *end != '\0' ||
+                    !std::isfinite(seconds) || seconds <= 0.0 || seconds > 30.0)
+                    return option_error("--seconds must be finite and in (0, 30]");
+            }
+        } else {
+            return option_error("unknown audio test option '" + args[i] + "'");
+        }
+    }
+    if (output.empty()) return option_error("--output cannot be empty");
+
+    try {
+        audio::AudioEngine engine(48000);
+        audio::SoundSource source;
+        source.position = math::Vec3(2.0f, 0.0f, 0.0f);
+        source.frequency = 440.0f;
+        source.amplitude = 0.25f;
+        engine.add_source(source);
+        const usize frames = static_cast<usize>(seconds * engine.sample_rate());
+        if (frames == 0) return option_error("--seconds produces an empty buffer");
+        auto buffer = engine.render(frames);
+        const std::string output_path = fs::absolute(output);
+        audio::write_wav_pcm16(output_path, buffer);
+
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("audio.test");
+            root["output"] = json::Value(output_path);
+            root["sample_rate"] = json::Value(static_cast<double>(buffer.sample_rate));
+            root["channels"] = json::Value(static_cast<double>(buffer.channels));
+            root["frames"] = json::Value(static_cast<double>(buffer.frames));
+            root["rms"] = json::Value(buffer.rms);
+            root["peak"] = json::Value(buffer.peak);
+            root["clipped_samples"] = json::Value(static_cast<double>(buffer.clipped_samples));
+            root["mix_time_ms"] = json::Value(buffer.mix_time_ms);
+            root["telemetry"] = json::parse(engine.telemetry().to_json());
+            root["device_status"] = json::Value("CPU synthesis only; no audio device opened");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "Audio test WAV: " << output_path << "\n"
+                      << "  Sample rate : " << buffer.sample_rate << " Hz\n"
+                      << "  Frames      : " << buffer.frames << " (stereo)\n"
+                      << "  RMS / peak  : " << buffer.rms << " / " << buffer.peak << "\n"
+                      << "  Clipped     : " << buffer.clipped_samples << " samples\n"
+                      << "  Mix time    : " << buffer.mix_time_ms << " ms\n"
+                      << "  Device      : CPU synthesis only; no audio device opened\n";
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: audio test failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int audio_profile_command(const std::vector<std::string>& args) {
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown audio profile option '" + args[i] + "'");
+    }
+    try {
+        audio::AudioEngine engine(48000);
+        const usize music_bus = engine.add_bus("music", 0.7f);
+        const usize effects_bus = engine.add_bus("effects", 0.9f);
+        for (u32 i = 0; i < 32; ++i) {
+            audio::SoundSource source;
+            source.position = math::Vec3(static_cast<float>(i % 8) * 1.5f - 5.0f,
+                                         static_cast<float>(i / 8) * 0.5f,
+                                         static_cast<float>(i % 3) * 2.0f);
+            source.frequency = 110.0f + static_cast<float>(i) * 17.0f;
+            source.amplitude = 0.08f;
+            source.waveform = static_cast<audio::Waveform>(i % 4);
+            source.bus_index = i % 2 == 0 ? music_bus : effects_bus;
+            engine.add_source(source);
+        }
+
+        profiling::Profiler profiler;
+        constexpr usize frames_per_buffer = 512;
+        constexpr usize buffer_count = 120;
+        {
+            auto timer = profiler.scope("audio.mix");
+            for (usize i = 0; i < buffer_count; ++i) {
+                const auto buffer = engine.render(frames_per_buffer);
+                if (!std::isfinite(buffer.peak) || !std::isfinite(buffer.rms))
+                    return option_error("audio profile produced non-finite telemetry");
+            }
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("audio.profile");
+            root["sources"] = json::Value(32.0);
+            root["buffers"] = json::Value(static_cast<double>(buffer_count));
+            root["frames_per_buffer"] = json::Value(static_cast<double>(frames_per_buffer));
+            root["telemetry"] = json::parse(engine.telemetry().to_json());
+            root["profile"] = json::parse(profiler.to_json());
+            root["device_status"] = json::Value("CPU synthesis only; no audio device opened");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            const auto& telemetry = engine.telemetry();
+            std::cout << "Audio profile (32 procedural sources, 120 buffers)\n"
+                      << "  Buffers          : " << telemetry.buffers_rendered << "\n"
+                      << "  Frames rendered  : " << telemetry.frames_rendered << "\n"
+                      << "  Last mix time    : " << telemetry.last_mix_time_ms << " ms\n"
+                      << "  Last RMS / peak  : " << telemetry.last_rms << " / "
+                      << telemetry.last_peak << "\n"
+                      << "  Clipped samples  : " << telemetry.clipped_samples << "\n"
+                      << "  Device           : CPU synthesis only; no audio device opened\n\n";
+            print_profile_text(profiler);
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: audio profile failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int audio_command(const std::vector<std::string>& args) {
+    if (args.size() < 2) return option_error("usage: neon audio <test|profile> [options]");
+    if (args[1] == "test") return audio_test_command(args);
+    if (args[1] == "profile") return audio_profile_command(args);
+    return option_error("unknown audio command '" + args[1] + "'");
+}
+
 int scene_command(const std::vector<std::string>& args) {
     if (args.size() < 2)
         return option_error("usage: neon scene create <name> [path] | neon scene validate [path]");
@@ -655,6 +797,7 @@ int run(const std::vector<std::string>& args) {
     if (command == "physics") return physics_profile(args);
     if (command == "scene") return scene_command(args);
     if (command == "assets") return assets_command(args);
+    if (command == "audio") return audio_command(args);
     if (command == "test") return test_command(args);
 
     std::cerr << "neon: unknown command '" << command << "'\n";

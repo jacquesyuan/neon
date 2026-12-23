@@ -24,6 +24,9 @@ AAA engine or a graphics/physics/audio product.
 - Named ECS scenes with JSON save/load, validation, and scene management.
 - Asset inspection/import/cooking for OBJ, glTF/GLB, PNG/JPEG/HDR, WAV, NEON
   scene JSON, and basic TrueType/OpenType metadata, with dependency manifests.
+- CPU procedural/spatial audio with stereo mixing, distance attenuation, Doppler,
+  panning, buses, physics/callback occlusion, feedback reverb, telemetry, and WAV
+  export. Audio-device playback is not included.
 - `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
@@ -73,6 +76,8 @@ warnings as errors. Tests and samples can be controlled with
 ./build/dev/neon assets import ./tests/data --output ./imported
 ./build/dev/neon assets cook ./tests/data --output ./cooked
 ./build/dev/neon assets list
+./build/dev/neon audio test --output ./audio-test.wav --seconds 1
+./build/dev/neon audio profile --json
 ./build/dev/neon test --all
 ```
 
@@ -86,9 +91,9 @@ Run the validation sample with:
 ./build/dev/EngineValidation
 ```
 
-It exercises ECS updates, parallel jobs, and sphere/plane physics, then prints
-measured CPU timings and physics telemetry. It is a technical validation program,
-not a game.
+It exercises ECS updates, parallel jobs, sphere/plane physics, and CPU audio
+synthesis, then prints measured CPU timings and subsystem telemetry. It is a
+technical validation program, not a game.
 
 ## Known limitations
 
@@ -97,8 +102,10 @@ not a game.
 - The physics foundation currently supports translated spheres, planes, distance
   constraints, and plane CCD. Angular dynamics, arbitrary shapes, sphere-sphere
   CCD, joints, soft bodies, vehicles, fluids, and particles remain roadmap items.
-- Audio, animation, AI, world streaming, networking, scripting, and plugin
-  interfaces are roadmap items, not implemented features in this checkpoint.
+- Audio currently synthesizes CPU buffers and exports WAV; it does not open an
+  audio device, stream compressed formats, or provide environmental acoustics
+  beyond the simple feedback reverb. Animation, AI, world streaming, networking,
+  scripting, and plugin interfaces are roadmap items.
 - Asset cooking currently supports the formats listed above. OBJ is triangulated
   and vertex-deduplicated; other formats retain their source payload in a
   versioned container. Texture compression, mesh optimization beyond OBJ
@@ -113,7 +120,7 @@ not a game.
 2. Extend physics with angular dynamics, arbitrary shapes, sphere-sphere CCD,
    joints, and broader collision/constraint coverage.
 3. Add vehicle, deformation, ragdoll, fluid, and particle simulations.
-4. Add spatial audio and animation/AI systems.
+4. Add audio-device backends, compressed audio, animation, and AI systems.
 5. Add a real graphics backend and rendering diagnostics where hardware is
    available.
 6. Expand integration/performance tests, packaging, and release documentation.

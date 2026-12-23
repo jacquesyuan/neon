@@ -17,6 +17,8 @@ neon assets validate ./tests/data --json
 neon assets import ./tests/data --output ./imported
 neon assets cook ./tests/data --output ./cooked --manifest ./assets.manifest.json
 neon assets list --manifest ./assets.manifest.json --json
+neon audio test --output ./audio-test.wav --seconds 1
+neon audio profile --json
 neon test
 neon test --all
 neon --help
@@ -54,9 +56,17 @@ neon --help
   `assets.manifest.json` in the project root.
 - `assets list [--manifest path] [--json]` lists manifest records without
   modifying them.
+- `audio test [--output path] [--seconds seconds] [--json]` synthesizes a real
+  spatial stereo buffer and writes 16-bit PCM WAV. The default output is
+  `neon_audio_test.wav`; duration must be in `(0, 30]` seconds. JSON includes
+  measured RMS, peak, clipping, mix time, and telemetry. No audio device is opened.
+- `audio profile [--json]` benchmarks 32 procedural sources across 120 stereo
+  buffers and reports measured mix time, frames, RMS/peak, clipping, and CPU
+  profile data. It also does not open an audio device.
 - `test` locates the `neon_tests` executable beside `neon` and runs the complete
   Catch2 suite. `--all` is accepted as an explicit request for that same complete
   suite. Build with `NEON_BUILD_TESTS=ON` first.
 
-Planned project, asset, general simulation, renderer, and audio commands
+Planned project, remaining asset formats, general simulation, renderer, and
+audio-device commands
 will be added only with working implementations and documented exit behavior.

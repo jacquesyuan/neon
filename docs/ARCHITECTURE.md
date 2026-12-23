@@ -20,6 +20,7 @@ runtime dependency.
 | `engine/physics` | Sphere/plane dynamics, sweep-and-prune broadphase, impulses, raycasts, constraints, plane CCD, telemetry | `neon physics profile` |
 | `engine/scene` | Named ECS scenes, JSON save/load, validation, and scene management | `neon scene create`, `neon scene validate` |
 | `engine/assets` | OBJ/glTF/GLB/image/WAV/font/scene inspection, import, cooked containers, and manifests | `neon assets import`, `validate`, `cook`, `list` |
+| `engine/audio` | Procedural CPU synthesis, stereo spatial mixing, buses, occlusion, reverb, telemetry, and WAV export | `neon audio test`, `neon audio profile` |
 | `tools/neon-cli` | Headless command dispatcher and test-runner integration | `neon --help` |
 
 Views are synchronous and do not permit structural component changes during
@@ -37,6 +38,8 @@ PNG/JPEG/HDR, WAV, NEON scene JSON, and basic font metadata; it does not yet
 implement texture compression or the remaining format-specific importers. Those
 are roadmap items, not silently simulated features. The profiler reports GPU
 availability as unavailable, and the validation sample prints the same limitation.
+Audio is likewise a CPU synthesis/mixing foundation: it does not open a playback
+device or claim compressed-format streaming/environmental acoustic support.
 
 The intended extension points are independent engine modules behind the same
 library/CLI boundaries. New backends must provide real calculations or device
