@@ -28,15 +28,17 @@ inline f32 fract(f32 x) { return x - std::floor(x); }
 
 // Smoothstep on [edge0, edge1].
 inline f32 smoothstep(f32 e0, f32 e1, f32 x) {
+    if (e0 == e1) return x < e0 ? 0.0f : 1.0f;
     f32 t = saturate((x - e0) / (e1 - e0));
     return t * t * (3.0f - 2.0f * t);
 }
 
 // Move `current` toward `target` by at most `max_delta`.
 inline f32 move_toward(f32 current, f32 target, f32 max_delta) {
+    const f32 distance = std::abs(max_delta);
     f32 d = target - current;
-    if (std::abs(d) <= max_delta) return target;
-    return current + std::copysign(max_delta, d);
+    if (std::abs(d) <= distance) return target;
+    return current + std::copysign(distance, d);
 }
 
 inline bool approx_eq(f32 a, f32 b, f32 eps = F32_EPS) {

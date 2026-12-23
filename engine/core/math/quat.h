@@ -6,6 +6,7 @@
 #include "core/types.h"
 #include "core/math/vec.h"
 #include "core/math/mat.h"
+#include <algorithm>
 #include <cmath>
 
 namespace neon {
@@ -63,20 +64,25 @@ struct Quat {
 
     // Spherical linear interpolation.
     static Quat slerp(const Quat& a, const Quat& b, f32 t) {
-        f32 dotp = a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w;
-        Quat bb = b;
-        if (dotp < 0.0f) { bb = Quat(-b.x, -b.y, -b.z, -b.w); dotp = -dotp; }
+        const Quat aa = a.normalized();
+        Quat bb = b.normalized();
+        f32 dotp = aa.x*bb.x + aa.y*bb.y + aa.z*bb.z + aa.w*bb.w;
+        dotp = std::max(-1.0f, std::min(1.0f, dotp));
+        if (dotp < 0.0f) {
+            bb = Quat(-bb.x, -bb.y, -bb.z, -bb.w);
+            dotp = -dotp;
+        }
         if (dotp > 0.9995f) {
-            Quat r(a.x + (bb.x - a.x)*t, a.y + (bb.y - a.y)*t,
-                   a.z + (bb.z - a.z)*t, a.w + (bb.w - a.w)*t);
+            Quat r(aa.x + (bb.x - aa.x)*t, aa.y + (bb.y - aa.y)*t,
+                   aa.z + (bb.z - aa.z)*t, aa.w + (bb.w - aa.w)*t);
             return r.normalized();
         }
         f32 theta = std::acos(dotp);
         f32 so = std::sin(theta);
         f32 wa = std::sin((1.0f - t) * theta) / so;
         f32 wb = std::sin(t * theta) / so;
-        return Quat(a.x*wa + bb.x*wb, a.y*wa + bb.y*wb,
-                    a.z*wa + bb.z*wb, a.w*wa + bb.w*wb);
+        return Quat(aa.x*wa + bb.x*wb, aa.y*wa + bb.y*wb,
+                    aa.z*wa + bb.z*wb, aa.w*wa + bb.w*wb).normalized();
     }
 
     // Convert to a 4x4 rotation matrix (column-major).

@@ -156,7 +156,8 @@ struct Mat4 {
         return rx * ry * rz;
     }
     static Mat4 perspective(f32 fovy, f32 aspect, f32 nearP, f32 farP) {
-        Mat4 r{}; // zero
+        Mat4 r;
+        for (f32& value : r.m) value = 0.0f;
         f32 f = 1.0f / std::tan(fovy * 0.5f);
         r(0,0) = f / aspect;
         r(1,1) = f;
