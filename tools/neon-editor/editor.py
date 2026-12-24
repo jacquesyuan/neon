@@ -71,6 +71,7 @@ def find_cli(explicit: str | None = None, project_dir: Path | None = None) -> st
                 for name in names:
                     candidates.extend(
                         [root / "build" / preset / name, root / "build" / preset / "Release" / name]
+                        + [root / "build" / preset / cfg / name for cfg in ("RelWithDebInfo", "Debug")]
                     )
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
@@ -154,6 +155,7 @@ class EditorWindow(QMainWindow):
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._command_actions: list[QAction] = []
+        self._scene_only_actions: list[QAction] = []
         self._watcher = QFileSystemWatcher(self)
         self._watcher.fileChanged.connect(self._on_file_changed)
         self._build_ui()
@@ -187,14 +189,14 @@ class EditorWindow(QMainWindow):
         self.addToolBar(toolbar)
         self._add_action(toolbar, "New", self.new_scene)
         self._add_action(toolbar, "Open", self.open_scene)
-        self._add_action(toolbar, "Save", self.save_scene, QKeySequence.StandardKey.Save)
-        self._add_action(toolbar, "Save As", self.save_scene_copy)
-        self._add_action(toolbar, "Validate", self.validate_scene)
+        self._scene_only_action(toolbar, "Save", self.save_scene, QKeySequence.StandardKey.Save)
+        self._scene_only_action(toolbar, "Save As", self.save_scene_copy)
+        self._scene_only_action(toolbar, "Validate", self.validate_scene)
         toolbar.addSeparator()
-        self._add_action(toolbar, "Undo", self.undo, QKeySequence.StandardKey.Undo)
-        self._add_action(toolbar, "Redo", self.redo, QKeySequence.StandardKey.Redo)
-        self._add_action(toolbar, "Add Entity", self.add_entity_at_origin, "Ctrl+E")
-        self._add_action(toolbar, "Delete", self.delete_selected, QKeySequence.StandardKey.Delete)
+        self._scene_only_action(toolbar, "Undo", self.undo, QKeySequence.StandardKey.Undo)
+        self._scene_only_action(toolbar, "Redo", self.redo, QKeySequence.StandardKey.Redo)
+        self.add_entity_action = self._scene_only_action(toolbar, "Add Entity", self.add_entity_at_origin, "Ctrl+E")
+        self._scene_only_action(toolbar, "Delete", self.delete_selected, QKeySequence.StandardKey.Delete)
         # F / Home are handled by the 3D view itself, so they never steal keys from text fields.
         self._add_action(toolbar, "Focus", self.focus_selected)
         self._add_action(toolbar, "Frame All", self.frame_all)
@@ -240,6 +242,13 @@ class EditorWindow(QMainWindow):
         toolbar.addAction(action)
         self.addAction(action)  # shortcuts work even when the toolbar is hidden
         self._command_actions.append(action)
+        return action
+
+    def _scene_only_action(self, toolbar: QToolBar, text: str, callback, shortcut=None) -> QAction:
+        """Add a toolbar action that stays disabled until a scene has been created/opened."""
+        action = self._add_action(toolbar, text, callback, shortcut)
+        self._scene_only_actions.append(action)
+        action.setEnabled(False)
         return action
 
     def _make_content_browser(self) -> QWidget:
@@ -342,6 +351,8 @@ class EditorWindow(QMainWindow):
     def _set_busy(self, busy: bool, message: str) -> None:
         for action in self._command_actions:
             action.setEnabled(not busy)
+        for action in self._scene_only_actions:
+            action.setEnabled(not busy and self._scene_path is not None and bool(self._scene_data))
         self.stop_action.setEnabled(busy)
         self.status.showMessage(message)
 
@@ -472,6 +483,7 @@ class EditorWindow(QMainWindow):
         self._set_dirty(False)
         self._watch(self._scene_path)
         self._refresh_scene_views()
+        self._set_busy(False, f"Loaded scene: {self._scene_path.name}")
         self.append_output(f"Loaded scene: {self._scene_path}\n")
 
     def _watch(self, path: Path | None) -> None:
@@ -655,8 +667,8 @@ class EditorWindow(QMainWindow):
         self._on_entity_added(0.0, 0.0)
 
     def _on_entity_added(self, world_x: float, world_z: float) -> None:
-        if not self._scene_data:
-            self.append_output("Open a scene before adding entities.\n")
+        if self._scene_path is None or not self._scene_data:
+            self.append_output("Create a new scene or open a scene before adding entities.\n")
             return
         self._checkpoint()
         handle = str(uuid.uuid4().int % (2**32))

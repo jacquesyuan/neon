@@ -27,6 +27,7 @@ class EditorIntegrationTest(unittest.TestCase):
         self.window = EditorWindow(self.cli, self.project_dir)
 
     def tearDown(self) -> None:
+        self.window._dirty = False  # avoid the modal discard prompt on close
         self.window.runner.stop()
         self.window.close()
         self.app.processEvents()
@@ -71,6 +72,37 @@ class EditorIntegrationTest(unittest.TestCase):
         self.assertEqual(self.window.entity_count.text(), "1")
         self.assertEqual(self.window.entity_tree.topLevelItemCount(), 1)
         self.assertEqual(self.wait_for_command(["scene", "validate", str(scene_path), "--json"]), 0)
+
+    def test_add_entity_requires_scene_created_or_opened_first(self) -> None:
+        self.assertIsNone(self.window._scene_path)
+        self.assertFalse(self.window.add_entity_action.isEnabled())
+        self.assertTrue(self.window._scene_only_actions)
+        for action in self.window._scene_only_actions:
+            self.assertFalse(action.isEnabled(), action.text())
+
+        # Direct calls (toolbar shortcut, viewport double-click, signal) are also blocked.
+        self.window.add_entity_at_origin()
+        self.window._on_entity_added(2.0, 3.0)
+        self.assertEqual(self.window._scene_data, {})
+        self.assertFalse(self.window._dirty)
+
+        scene_path = self.project_dir / "Ready.scene.json"
+        self.assertEqual(
+            self.wait_for_command(["scene", "create", "Ready", str(scene_path), "--json"]), 0
+        )
+        # Creating the file on disk without loading it is still not enough.
+        self.assertFalse(self.window.add_entity_action.isEnabled())
+        self.window.load_scene(scene_path)
+        self.assertTrue(self.window.add_entity_action.isEnabled())
+
+        # While a command is running, Add Entity is disabled again; afterwards it recovers.
+        self.window._set_busy(True, "busy")
+        self.assertFalse(self.window.add_entity_action.isEnabled())
+        self.window._set_busy(False, "idle")
+        self.assertTrue(self.window.add_entity_action.isEnabled())
+
+        self.window.add_entity_at_origin()
+        self.assertEqual(len(self.window._scene_data["entities"]), 2)
 
 
 if __name__ == "__main__":
