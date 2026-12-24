@@ -40,7 +40,9 @@ class NeonMcpTest(unittest.TestCase):
         created = s.scene_create("Demo", "demo.scene.json")
         self.assertTrue(created["ok"])
         self.assertTrue(s.scene_current()["open"])
-        self.assertEqual(s.scene_current()["open_scene"], str(Path(self.tmp.name, "demo.scene.json")))
+        # Compare canonical paths: on Windows TEMP may contain 8.3 short names
+        # (RUNNER~1) and on macOS /var resolves to /private/var.
+        self.assertEqual(s.scene_current()["open_scene"], str((Path(self.tmp.name) / "demo.scene.json").resolve()))
         added = s.scene_add_entity("demo.scene.json", "crate", position=[1, 0, 2])
         self.assertTrue(added["ok"], added)
         self.assertEqual(added["entity"]["transform"]["position"], [1.0, 0.0, 2.0])
