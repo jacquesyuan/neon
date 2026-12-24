@@ -275,5 +275,69 @@ bool load_render_scene(const json::Value& root, RenderScene& scene, std::string*
     return true;
 }
 
+bool render_scene_bounds(const RenderScene& scene, math::Vec3& lo, math::Vec3& hi) {
+    bool any = false;
+    for (const Mesh& mesh : scene.meshes) {
+        for (const Vertex& v : mesh.vertices) {
+            const math::Vec3 p = mesh.transform.transform_point(v.position);
+            if (!any) {
+                lo = hi = p;
+                any = true;
+                continue;
+            }
+            lo = math::Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = math::Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+    }
+    return any;
+}
+
+bool render_scene_from_document(const json::Value& document, RenderScene& scene, std::string* error) {
+    if (!document.is_object() || document["format"].as_string() != "neon.scene") {
+        if (error) *error = "not a neon.scene document";
+        return false;
+    }
+    json::Value render_doc(json::Type::Object);
+    if (document.contains("settings")) render_doc["settings"] = document["settings"];
+    if (document.contains("camera")) render_doc["camera"] = document["camera"];
+    if (document.contains("lights")) render_doc["lights"] = document["lights"];
+
+    json::Value meshes(json::Type::Array);
+    const json::Value& entities = document["entities"];
+    for (size_t i = 0; i < entities.size(); ++i) {
+        const json::Value& entity = entities[i];
+        if (!entity.is_object() || !entity.contains("mesh") || !entity["mesh"].is_object()) continue;
+        json::Value mesh = entity["mesh"];
+        if (entity.contains("transform")) mesh["transform"] = entity["transform"];
+        meshes.push_back(mesh);
+    }
+    if (meshes.size() == 0) {
+        if (error) *error = "scene has no entity with a \"mesh\" object to render";
+        return false;
+    }
+    render_doc["meshes"] = meshes;
+    if (!load_render_scene(render_doc, scene, error)) return false;
+
+    if (scene.lights.empty()) {
+        Light sun;
+        sun.type = LightType::Directional;
+        sun.direction = math::Vec3{-0.4f, -0.8f, -0.3f}.normalized();
+        scene.lights.push_back(sun);
+    }
+    if (!document.contains("camera")) {
+        math::Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+        if (render_scene_bounds(scene, lo, hi)) {
+            const math::Vec3 centre = (lo + hi) * 0.5f;
+            const f32 radius = std::max(0.5f, (hi - lo).length() * 0.5f);
+            const f32 half_fov = scene.camera.fov_y_deg * 0.5f * 3.14159265f / 180.0f;
+            const f32 distance = radius / std::tan(half_fov) * 1.25f;
+            const math::Vec3 dir = math::Vec3{0.6f, 0.45f, 1.0f}.normalized();
+            scene.camera.target = centre;
+            scene.camera.position = centre + dir * distance;
+        }
+    }
+    return true;
+}
+
 } // namespace render
 } // namespace neon

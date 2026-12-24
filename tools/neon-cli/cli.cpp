@@ -13,6 +13,8 @@
 #include "jobs/job_system.h"
 #include "memory/allocator.h"
 #include "physics/physics_world.h"
+#include "render/primitives.h"
+#include "render/renderer.h"
 #include "profiling/profiler.h"
 #include "serialization/json.h"
 #include "scene/scene.h"
@@ -21,6 +23,8 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -96,6 +100,9 @@ void print_help() {
               << "  audio profile [--json]      Benchmark CPU spatial mixing\n"
               << "  ai test [--json]            Check behavior trees and A* navigation\n"
               << "  ai profile [--json]         Benchmark A* queries and crowd steering\n"
+              << "  render <scene.json> [--out f.png] [--width N] [--height N] [--samples N] [--json]\n"
+              << "                            Ray-trace a render scene or neon.scene (CPU)\n"
+              << "  model create|info|import  Create (procedural), inspect, or import OBJ models\n"
               << "  dashboard [--json]        Open the interactive editor-style dashboard\n"
               << "  test [--all]              Run the complete Catch2 suite\n"
               << "  -h, --help                Show this help\n";
@@ -912,6 +919,219 @@ int test_command(const std::vector<std::string>& args) {
 #endif
 }
 
+
+// ---- render / model ----------------------------------------------------------
+bool read_json_file(const std::string& path, json::Value& out, std::string& error) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        error = "could not read " + path;
+        return false;
+    }
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    const std::string text = buffer.str();
+    std::string parse_error;
+    out = json::parse(text, &parse_error);
+    if (!parse_error.empty()) {
+        error = path + ": " + parse_error;
+        return false;
+    }
+    return true;
+}
+
+int render_command(const std::vector<std::string>& args) {
+    const std::string usage =
+        "usage: neon render <scene.json> [--out file.png] [--width N] [--height N] "
+        "[--samples N] [--shadow-rays N] [--json]";
+    if (args.size() < 2) return option_error(usage);
+    std::string input;
+    std::string out_path;
+    bool json_output = false;
+    int width = -1, height = -1, samples = -1, shadow_rays = -1;
+    for (size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next_int = [&](int& target) -> bool {
+            if (i + 1 >= args.size()) return false;
+            target = std::atoi(args[++i].c_str());
+            return target > 0;
+        };
+        if (a == "--json") json_output = true;
+        else if (a == "--out" && i + 1 < args.size()) out_path = args[++i];
+        else if (a == "--width" && next_int(width)) {}
+        else if (a == "--height" && next_int(height)) {}
+        else if (a == "--samples" && next_int(samples)) {}
+        else if (a == "--shadow-rays" && next_int(shadow_rays)) {}
+        else if (!a.empty() && a[0] == '-') return option_error("unknown render option '" + a + "'");
+        else if (input.empty()) input = a;
+        else return option_error(usage);
+    }
+    if (input.empty()) return option_error(usage);
+    if (out_path.empty()) {
+        std::string stem = input;
+        const size_t slash = stem.find_last_of("/\\");
+        const size_t dot = stem.find_last_of('.');
+        if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) stem = stem.substr(0, dot);
+        out_path = stem + ".png";
+    }
+
+    json::Value document;
+    std::string error;
+    if (!read_json_file(input, document, error)) {
+        std::cerr << "neon: " << error << '\n';
+        return 1;
+    }
+    render::RenderScene scene;
+    if (document["format"].as_string() == "neon.scene") {
+        if (!render::render_scene_from_document(document, scene, &error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+    } else if (!render::load_render_scene(document, scene, &error)) {
+        std::cerr << "neon: " << error << '\n';
+        return 1;
+    }
+    if (width > 0) scene.settings.width = static_cast<u32>(width);
+    if (height > 0) scene.settings.height = static_cast<u32>(height);
+    if (samples > 0) scene.settings.samples_per_pixel = static_cast<u32>(samples);
+    if (shadow_rays > 0) scene.settings.shadow_rays_per_light = static_cast<u32>(shadow_rays);
+
+    render::Renderer renderer;
+    renderer.prepare(scene);
+    const render::Framebuffer frame = renderer.render(scene);
+    if (!renderer.write_png(frame, out_path, &error)) {
+        std::cerr << "neon: " << error << '\n';
+        return 1;
+    }
+    const auto& t = renderer.telemetry();
+    if (json_output) {
+        json::Value root(json::Type::Object);
+        root["operation"] = json::Value("render");
+        root["input"] = json::Value(input);
+        root["output"] = json::Value(out_path);
+        root["width"] = json::Value(static_cast<double>(scene.settings.width));
+        root["height"] = json::Value(static_cast<double>(scene.settings.height));
+        root["meshes"] = json::Value(static_cast<double>(t.meshes));
+        root["triangles"] = json::Value(static_cast<double>(t.triangles));
+        root["lights"] = json::Value(static_cast<double>(t.lights));
+        root["primary_rays"] = json::Value(static_cast<double>(t.primary_rays));
+        root["shadow_rays"] = json::Value(static_cast<double>(t.shadow_rays));
+        root["render_time_ms"] = json::Value(t.render_time_ms);
+        root["backend"] = json::Value(t.backend);
+        root["gpu_status"] = json::Value(t.gpu_backend_status);
+        std::cout << json::stringify(root, 2) << '\n';
+    } else {
+        std::cout << "Rendered " << out_path << " (" << scene.settings.width << "x"
+                  << scene.settings.height << ", " << t.triangles << " triangles, "
+                  << t.render_time_ms << " ms, CPU ray tracer)\n";
+    }
+    return 0;
+}
+
+int model_command(const std::vector<std::string>& args) {
+    const std::string usage =
+        "usage: neon model create <shape> <out.obj> [--size S] [--height H] [--segments N] "
+        "[--rings N] [--seed N] [--style hills|mountains|dunes|islands] [--json]\n"
+        "       neon model info <file.obj> [--json]\n"
+        "       neon model import <source.obj> <dest.obj> [--json]";
+    if (args.size() < 2) return option_error(usage);
+    const std::string& op = args[1];
+    bool json_output = false;
+    std::vector<std::string> positional;
+    render::PrimitiveParams params;
+    for (size_t i = 2; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto value = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
+        if (a == "--json") json_output = true;
+        else if (a == "--size") params.size = static_cast<f32>(std::atof(value().c_str()));
+        else if (a == "--height") params.height = static_cast<f32>(std::atof(value().c_str()));
+        else if (a == "--segments") params.segments = static_cast<u32>(std::max(3, std::atoi(value().c_str())));
+        else if (a == "--rings") params.rings = static_cast<u32>(std::max(2, std::atoi(value().c_str())));
+        else if (a == "--seed") params.seed = static_cast<u32>(std::max(0, std::atoi(value().c_str())));
+        else if (a == "--style") {
+            const std::string style = value();
+            if (style == "mountains") params.terrain_style = render::TerrainStyle::Mountains;
+            else if (style == "dunes") params.terrain_style = render::TerrainStyle::Dunes;
+            else if (style == "islands") params.terrain_style = render::TerrainStyle::Islands;
+            else params.terrain_style = render::TerrainStyle::Hills;
+        }
+        else if (!a.empty() && a[0] == '-') return option_error("unknown model option '" + a + "'");
+        else positional.push_back(a);
+    }
+
+    std::string error;
+    if (op == "create") {
+        if (positional.size() != 2) return option_error(usage);
+        render::Mesh mesh;
+        if (!render::create_model_by_name(positional[0], params, mesh, &error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+        if (!render::save_obj_mesh(mesh, positional[1], &error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("model.create");
+            root["shape"] = json::Value(positional[0]);
+            root["output"] = json::Value(positional[1]);
+            root["vertices"] = json::Value(static_cast<double>(mesh.vertices.size()));
+            root["triangles"] = json::Value(static_cast<double>(mesh.indices.size() / 3));
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "Created " << positional[1] << " (" << mesh.indices.size() / 3 << " triangles)\n";
+        }
+        return 0;
+    }
+
+    if (op == "info" || op == "import") {
+        if ((op == "info" && positional.size() != 1) || (op == "import" && positional.size() != 2))
+            return option_error(usage);
+        render::Mesh mesh;
+        if (!render::load_obj_mesh(positional[0], mesh, &error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+        if (mesh.indices.empty() || mesh.indices.size() % 3 != 0) {
+            std::cerr << "neon: model has no triangles\n";
+            return 1;
+        }
+        math::Vec3 lo = mesh.vertices.front().position, hi = lo;
+        for (const auto& v : mesh.vertices) {
+            lo = math::Vec3{std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z)};
+            hi = math::Vec3{std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z)};
+        }
+        if (op == "import") {
+            if (!render::save_obj_mesh(mesh, positional[1], &error)) {
+                std::cerr << "neon: " << error << '\n';
+                return 1;
+            }
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("model." + op);
+            root["source"] = json::Value(positional[0]);
+            if (op == "import") root["output"] = json::Value(positional[1]);
+            root["vertices"] = json::Value(static_cast<double>(mesh.vertices.size()));
+            root["triangles"] = json::Value(static_cast<double>(mesh.indices.size() / 3));
+            json::Value bmin(json::Type::Array), bmax(json::Type::Array);
+            for (int k = 0; k < 3; ++k) {
+                bmin.push_back(json::Value(static_cast<double>(lo[k])));
+                bmax.push_back(json::Value(static_cast<double>(hi[k])));
+            }
+            root["bounds_min"] = bmin;
+            root["bounds_max"] = bmax;
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << (op == "info" ? "Model " : "Imported ") << positional[0] << ": "
+                      << mesh.vertices.size() << " vertices, " << mesh.indices.size() / 3 << " triangles\n";
+        }
+        return 0;
+    }
+    return option_error(usage);
+}
+
+
 } // namespace
 
 int run(const std::vector<std::string>& args) {
@@ -934,6 +1154,8 @@ int run(const std::vector<std::string>& args) {
     if (command == "ai") return ai_command(args);
     if (command == "dashboard") return dashboard_command(args);
     if (command == "test") return test_command(args);
+    if (command == "render") return render_command(args);
+    if (command == "model") return model_command(args);
 
     std::cerr << "neon: unknown command '" << command << "'\n";
     return 1;

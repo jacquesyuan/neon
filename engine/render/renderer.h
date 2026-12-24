@@ -73,6 +73,16 @@ RenderScene build_demo_scene(const RenderSettings& settings);
 // the renderer. Returns false and fills *error on invalid input.
 bool load_render_scene(const json::Value& root, RenderScene& scene, std::string* error);
 
+// Convert a neon.scene document into a render scene. Entities that carry a
+// "mesh" object (same keys as render meshes: "shape" or "obj", "material", ...)
+// become meshes placed by the entity transform. Optional scene-level "settings",
+// "camera" and "lights" are honoured; when absent, a sun light is added and the
+// camera is framed around the scene bounds.
+bool render_scene_from_document(const json::Value& document, RenderScene& scene, std::string* error);
+
+// World-space axis-aligned bounds of all meshes. Returns false when empty.
+bool render_scene_bounds(const RenderScene& scene, math::Vec3& lo, math::Vec3& hi);
+
 // Load one OBJ file (positions, normals, triangulated faces) into a Mesh.
 bool load_obj_mesh(const std::string& path, Mesh& mesh, std::string* error);
 
