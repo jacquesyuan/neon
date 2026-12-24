@@ -5,6 +5,7 @@
 // =============================================================================
 #include "render/renderer.h"
 #include "render/primitives.h"
+#include "render/glb_io.h"
 
 #include "core/platform/fs.h"
 
@@ -242,6 +243,36 @@ bool load_render_scene(const json::Value& root, RenderScene& scene, std::string*
                 if (error) *error = obj_error;
                 return false;
             }
+        } else if (entry.contains("glb")) {
+            GlbDocument doc;
+            std::string glb_error;
+            const std::string glb_path = entry["glb"].as_string();
+            if (!load_glb_file(glb_path, doc, &glb_error)) {
+                if (error) *error = glb_error;
+                return false;
+            }
+            if (doc.meshes.empty()) {
+                if (error) *error = "GLB has no renderable geometry: " + glb_path;
+                return false;
+            }
+            // Flatten all primitives into a single mesh, preserving per-primitive
+            // material by using the first primitive's material for the entry.
+            const math::Mat4 extra_transform = transform_from_json(entry["transform"]);
+            for (const auto& item : doc.meshes) {
+                const u32 base = static_cast<u32>(mesh.vertices.size());
+                for (const Vertex& v : item.mesh.vertices) {
+                    Vertex copy = v;
+                    copy.position = extra_transform.transform_point(v.position);
+                    copy.normal = extra_transform.transform_dir(v.normal).normalized();
+                    mesh.vertices.push_back(copy);
+                }
+                for (u32 idx : item.mesh.indices) mesh.indices.push_back(base + idx);
+                mesh.double_sided = mesh.double_sided || item.mesh.double_sided;
+            }
+            scene.materials.push_back(entry.contains("material")
+                ? material_from_json(entry["material"]) : doc.meshes[0].material);
+            scene.meshes.push_back(std::move(mesh));
+            continue;
         } else {
             const std::string shape = entry["shape"].as_string("box");
             PrimitiveParams params;

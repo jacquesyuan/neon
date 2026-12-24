@@ -2,6 +2,7 @@
 
 #include "core/math/vec.h"
 #include "core/platform/fs.h"
+#include "render/glb_io.h"
 #include "scene/scene.h"
 #include "serialization/binary.h"
 #include "stb_image.h"
@@ -390,6 +391,17 @@ AssetInspection inspect_glb(const std::string& path, const std::vector<u8>& byte
     AssetInspection result;
     result.info = base_info(path, AssetType::Mesh, "glb", bytes);
     inspect_gltf_value(root, result.info, path);
+    // Decode real geometry so validation checks accessors, indices and transforms
+    // and reports actual vertex/triangle counts instead of zeros.
+    render::GlbDocument decoded;
+    std::string decode_error;
+    if (!render::decode_glb(bytes, decoded, &decode_error, fs::dirname(fs::absolute(path))))
+        throw std::runtime_error("GLB geometry: " + decode_error);
+    result.info.vertex_count = decoded.vertex_count;
+    result.info.triangle_count = decoded.triangle_count;
+    result.info.mesh_count = std::max(result.info.mesh_count, static_cast<u32>(decoded.meshes.size()));
+    result.info.node_count = std::max(result.info.node_count, decoded.node_count);
+    result.info.image_count = std::max(result.info.image_count, decoded.image_count);
     result.payload = bytes;
     return result;
 }

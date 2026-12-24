@@ -23,7 +23,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 if(MSVC)
-    add_compile_options(/W3 /permissive-)
+    add_compile_options(/W3 /permissive- /EHsc)
 else()
     add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 endif()
@@ -102,6 +102,34 @@ if(NEON_BUILD_SAMPLES)
     target_include_directories(EngineValidation PRIVATE "${CMAKE_SOURCE_DIR}/engine")
     if(NEON_BUILD_TESTS)
         add_test(NAME engine_validation_cpu COMMAND EngineValidation)
+    endif()
+endif()
+
+# ---- Game simulation library (platform-independent) --------------------------
+add_library(neon_game_sim STATIC game/neon_game.cpp)
+target_link_libraries(neon_game_sim PUBLIC neon_engine)
+target_include_directories(neon_game_sim PUBLIC
+    "${CMAKE_SOURCE_DIR}/engine"
+    "${CMAKE_SOURCE_DIR}")
+
+if(NEON_BUILD_TESTS)
+    target_sources(neon_tests PRIVATE game/neon_game.cpp)
+    target_include_directories(neon_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+endif()
+
+# ---- Playable game: NEON: NIGHT RUN (Windows + OpenGL 3.3) ---------------------
+if(WIN32)
+    add_executable(neon_night_run
+        game/main.cpp
+        game/gl_core.cpp
+        game/gl_renderer.cpp)
+    target_link_libraries(neon_night_run PRIVATE neon_game_sim opengl32 gdi32 user32)
+    target_include_directories(neon_night_run PRIVATE
+        "${CMAKE_SOURCE_DIR}/engine"
+        "${CMAKE_SOURCE_DIR}")
+    if(NEON_BUILD_TESTS)
+        add_test(NAME neon_night_run_selftest COMMAND neon_night_run --selftest)
+        set_tests_properties(neon_night_run_selftest PROPERTIES PASS_REGULAR_EXPRESSION "\"passed\": true")
     endif()
 endif()
 

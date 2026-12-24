@@ -15,6 +15,8 @@
 #include "physics/physics_world.h"
 #include "render/primitives.h"
 #include "render/renderer.h"
+#include "render/glb_io.h"
+#include "render/hero_model.h"
 #include "profiling/profiler.h"
 #include "serialization/json.h"
 #include "scene/scene.h"
@@ -1029,10 +1031,10 @@ int render_command(const std::vector<std::string>& args) {
 
 int model_command(const std::vector<std::string>& args) {
     const std::string usage =
-        "usage: neon model create <shape> <out.obj> [--size S] [--height H] [--segments N] "
-        "[--rings N] [--seed N] [--style hills|mountains|dunes|islands] [--json]\n"
-        "       neon model info <file.obj> [--json]\n"
-        "       neon model import <source.obj> <dest.obj> [--json]";
+        "usage: neon model create <shape|interceptor|runner> <out.obj|out.glb> [--size S] [--height H] "
+        "[--segments N] [--rings N] [--seed N] [--style hills|mountains|dunes|islands] [--json]\n"
+        "       neon model info <file.obj|file.glb> [--json]\n"
+        "       neon model import <source.obj|source.glb> <dest.obj|dest.glb> [--json]";
     if (args.size() < 2) return option_error(usage);
     const std::string& op = args[1];
     bool json_output = false;
@@ -1059,10 +1061,75 @@ int model_command(const std::vector<std::string>& args) {
     }
 
     std::string error;
+    auto is_glb = [](const std::string& p) {
+        const std::string ext = fs::ext(p);
+        return ext == ".glb" || ext == ".GLB";
+    };
+
     if (op == "create") {
         if (positional.size() != 2) return option_error(usage);
+        const std::string& shape = positional[0];
+        const std::string& output = positional[1];
+        if (shape == "interceptor" || shape == "runner" || is_glb(output)) {
+            render::GlbDocument doc = shape == "runner" ? render::create_runner_character()
+                                                        : render::create_interceptor_car();
+            render::Mesh mesh;
+            if (shape != "interceptor" && shape != "runner") {
+                if (!render::create_model_by_name(shape, params, mesh, &error)) {
+                    std::cerr << "neon: " << error << '\n';
+                    return 1;
+                }
+                doc = render::GlbDocument{};
+                doc.generator = "NEON Engine Model Generator";
+                doc.meshes.push_back(render::GlbMesh{mesh, render::Material{}, shape});
+                doc.vertex_count = static_cast<u32>(mesh.vertices.size());
+                doc.triangle_count = static_cast<u32>(mesh.indices.size() / 3);
+                doc.mesh_count = 1;
+                doc.has_bounds = true;
+                doc.bounds_min = doc.bounds_max = mesh.vertices.front().position;
+                for (const auto& v : mesh.vertices) {
+                    doc.bounds_min = math::Vec3(std::min(doc.bounds_min.x, v.position.x),
+                                                std::min(doc.bounds_min.y, v.position.y),
+                                                std::min(doc.bounds_min.z, v.position.z));
+                    doc.bounds_max = math::Vec3(std::max(doc.bounds_max.x, v.position.x),
+                                                std::max(doc.bounds_max.y, v.position.y),
+                                                std::max(doc.bounds_max.z, v.position.z));
+                }
+            }
+            if (is_glb(output)) {
+                if (!render::save_glb_file(doc, output, &error)) {
+                    std::cerr << "neon: " << error << '\n';
+                    return 1;
+                }
+            } else {
+                render::Mesh merged;
+                for (const auto& m : doc.meshes) {
+                    const u32 base = static_cast<u32>(merged.vertices.size());
+                    for (const auto& v : m.mesh.vertices) merged.vertices.push_back(v);
+                    for (u32 idx : m.mesh.indices) merged.indices.push_back(base + idx);
+                }
+                if (!render::save_obj_mesh(merged, output, &error)) {
+                    std::cerr << "neon: " << error << '\n';
+                    return 1;
+                }
+            }
+            if (json_output) {
+                json::Value root(json::Type::Object);
+                root["operation"] = json::Value("model.create");
+                root["shape"] = json::Value(shape);
+                root["output"] = json::Value(output);
+                root["vertices"] = json::Value(static_cast<double>(doc.vertex_count));
+                root["triangles"] = json::Value(static_cast<double>(doc.triangle_count));
+                root["submeshes"] = json::Value(static_cast<double>(doc.meshes.size()));
+                std::cout << json::stringify(root, 2) << '\n';
+            } else {
+                std::cout << "Created " << output << " (" << doc.triangle_count
+                          << " triangles, " << doc.meshes.size() << " submeshes)\n";
+            }
+            return 0;
+        }
         render::Mesh mesh;
-        if (!render::create_model_by_name(positional[0], params, mesh, &error)) {
+        if (!render::create_model_by_name(shape, params, mesh, &error)) {
             std::cerr << "neon: " << error << '\n';
             return 1;
         }
@@ -1073,7 +1140,7 @@ int model_command(const std::vector<std::string>& args) {
         if (json_output) {
             json::Value root(json::Type::Object);
             root["operation"] = json::Value("model.create");
-            root["shape"] = json::Value(positional[0]);
+            root["shape"] = json::Value(shape);
             root["output"] = json::Value(positional[1]);
             root["vertices"] = json::Value(static_cast<double>(mesh.vertices.size()));
             root["triangles"] = json::Value(static_cast<double>(mesh.indices.size() / 3));
@@ -1087,24 +1154,63 @@ int model_command(const std::vector<std::string>& args) {
     if (op == "info" || op == "import") {
         if ((op == "info" && positional.size() != 1) || (op == "import" && positional.size() != 2))
             return option_error(usage);
+        const bool glb_source = is_glb(positional[0]);
         render::Mesh mesh;
-        if (!render::load_obj_mesh(positional[0], mesh, &error)) {
-            std::cerr << "neon: " << error << '\n';
-            return 1;
-        }
-        if (mesh.indices.empty() || mesh.indices.size() % 3 != 0) {
-            std::cerr << "neon: model has no triangles\n";
-            return 1;
-        }
-        math::Vec3 lo = mesh.vertices.front().position, hi = lo;
-        for (const auto& v : mesh.vertices) {
-            lo = math::Vec3{std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z)};
-            hi = math::Vec3{std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z)};
-        }
-        if (op == "import") {
-            if (!render::save_obj_mesh(mesh, positional[1], &error)) {
+        render::GlbDocument doc;
+        math::Vec3 lo(0, 0, 0), hi(0, 0, 0);
+        u32 vertex_count = 0, triangle_count = 0;
+        if (glb_source) {
+            if (!render::load_glb_file(positional[0], doc, &error)) {
                 std::cerr << "neon: " << error << '\n';
                 return 1;
+            }
+            if (doc.meshes.empty()) {
+                std::cerr << "neon: model has no triangles\n";
+                return 1;
+            }
+            lo = doc.bounds_min; hi = doc.bounds_max;
+            vertex_count = doc.vertex_count; triangle_count = doc.triangle_count;
+            for (const auto& m : doc.meshes) {
+                const u32 base = static_cast<u32>(mesh.vertices.size());
+                for (const auto& v : m.mesh.vertices) mesh.vertices.push_back(v);
+                for (u32 idx : m.mesh.indices) mesh.indices.push_back(base + idx);
+            }
+        } else {
+            if (!render::load_obj_mesh(positional[0], mesh, &error)) {
+                std::cerr << "neon: " << error << '\n';
+                return 1;
+            }
+            if (mesh.indices.empty() || mesh.indices.size() % 3 != 0) {
+                std::cerr << "neon: model has no triangles\n";
+                return 1;
+            }
+            lo = hi = mesh.vertices.front().position;
+            for (const auto& v : mesh.vertices) {
+                lo = math::Vec3{std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z)};
+                hi = math::Vec3{std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z)};
+            }
+            vertex_count = static_cast<u32>(mesh.vertices.size());
+            triangle_count = static_cast<u32>(mesh.indices.size() / 3);
+        }
+        if (op == "import") {
+            if (is_glb(positional[1])) {
+                render::GlbDocument out_doc;
+                out_doc.generator = "NEON Engine GLB Import";
+                out_doc.meshes.push_back(render::GlbMesh{mesh, render::Material{}, fs::stem(positional[0])});
+                out_doc.vertex_count = vertex_count;
+                out_doc.triangle_count = triangle_count;
+                out_doc.mesh_count = 1;
+                out_doc.has_bounds = true;
+                out_doc.bounds_min = lo; out_doc.bounds_max = hi;
+                if (!render::save_glb_file(out_doc, positional[1], &error)) {
+                    std::cerr << "neon: " << error << '\n';
+                    return 1;
+                }
+            } else {
+                if (!render::save_obj_mesh(mesh, positional[1], &error)) {
+                    std::cerr << "neon: " << error << '\n';
+                    return 1;
+                }
             }
         }
         if (json_output) {
@@ -1112,8 +1218,9 @@ int model_command(const std::vector<std::string>& args) {
             root["operation"] = json::Value("model." + op);
             root["source"] = json::Value(positional[0]);
             if (op == "import") root["output"] = json::Value(positional[1]);
-            root["vertices"] = json::Value(static_cast<double>(mesh.vertices.size()));
-            root["triangles"] = json::Value(static_cast<double>(mesh.indices.size() / 3));
+            root["vertices"] = json::Value(static_cast<double>(vertex_count));
+            root["triangles"] = json::Value(static_cast<double>(triangle_count));
+            if (glb_source) root["submeshes"] = json::Value(static_cast<double>(doc.meshes.size()));
             json::Value bmin(json::Type::Array), bmax(json::Type::Array);
             for (int k = 0; k < 3; ++k) {
                 bmin.push_back(json::Value(static_cast<double>(lo[k])));
@@ -1124,7 +1231,8 @@ int model_command(const std::vector<std::string>& args) {
             std::cout << json::stringify(root, 2) << '\n';
         } else {
             std::cout << (op == "info" ? "Model " : "Imported ") << positional[0] << ": "
-                      << mesh.vertices.size() << " vertices, " << mesh.indices.size() / 3 << " triangles\n";
+                      << vertex_count << " vertices, " << triangle_count << " triangles"
+                      << (glb_source ? " (" + std::to_string(doc.meshes.size()) + " GLB submeshes)" : "") << '\n';
         }
         return 0;
     }

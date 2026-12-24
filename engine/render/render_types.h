@@ -38,6 +38,7 @@ struct Vertex {
     math::Vec3 position{0.0f, 0.0f, 0.0f};
     math::Vec3 normal{0.0f, 1.0f, 0.0f};
     math::Vec2 uv{0.0f, 0.0f};
+    math::Vec3 color{1.0f, 1.0f, 1.0f}; // COLOR_0 / vertex tint
 };
 
 // Triangulated mesh with its local transform. Vertices are in mesh space and
