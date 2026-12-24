@@ -239,9 +239,8 @@ void parse_obj(const std::string& text, AssetInfo& info, const std::string& path
                 dependency = trim(dependency);
                 if (!dependency.empty()) {
                     const std::string base = fs::absolute(path);
-                    const std::string resolved = dependency[0] == '/'
-                        ? fs::normalize(dependency)
-                        : fs::absolute(fs::join(fs::dirname(base), dependency));
+                    const std::string resolved =
+                        fs::absolute(fs::join(fs::dirname(base), dependency));
                     if (std::find(info.dependencies.begin(), info.dependencies.end(), resolved) ==
                         info.dependencies.end())
                         info.dependencies.push_back(resolved);
@@ -339,8 +338,8 @@ void inspect_gltf_value(const json::Value& root, AssetInfo& info, const std::str
                 uri.rfind("https://", 0) == 0)
                 continue;
             const std::string base = fs::absolute(path);
-            const std::string resolved = uri[0] == '/' ? fs::normalize(uri)
-                                                       : fs::absolute(fs::join(fs::dirname(base), uri));
+            const std::string resolved =
+                fs::absolute(fs::join(fs::dirname(base), uri));
             if (std::find(info.dependencies.begin(), info.dependencies.end(), resolved) ==
                 info.dependencies.end())
                 info.dependencies.push_back(resolved);
