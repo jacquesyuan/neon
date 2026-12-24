@@ -1,0 +1,279 @@
+// =============================================================================
+// NEON Engine - model import/export for the renderer: OBJ loading (positions,
+// normals, triangulated faces), OBJ export of generated meshes, and the JSON
+// render-scene description consumed by the CLI and MCP tools.
+// =============================================================================
+#include "render/renderer.h"
+#include "render/primitives.h"
+
+#include "core/platform/fs.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+namespace neon {
+namespace render {
+
+namespace {
+
+math::Vec3 vec3_from_json(const json::Value& value, const math::Vec3& fallback) {
+    if (!value.is_array() || value.size() != 3) return fallback;
+    return math::Vec3(static_cast<f32>(value[0].as_number(fallback.x)),
+                      static_cast<f32>(value[1].as_number(fallback.y)),
+                      static_cast<f32>(value[2].as_number(fallback.z)));
+}
+
+math::Mat4 transform_from_json(const json::Value& value) {
+    if (!value.is_object()) return math::Mat4::identity();
+    const math::Vec3 translation = vec3_from_json(value["position"], math::Vec3(0, 0, 0));
+    const math::Vec3 scale = vec3_from_json(value["scale"], math::Vec3(1, 1, 1));
+    math::Mat4 transform = math::Mat4::translation(translation) * math::Mat4::scaling(scale);
+    if (value.contains("rotation_deg")) {
+        const math::Vec3 rotation = vec3_from_json(value["rotation_deg"], math::Vec3(0, 0, 0));
+        transform = transform * math::Mat4::rotation_euler(
+            rotation.x * DEG2RAD, rotation.y * DEG2RAD, rotation.z * DEG2RAD);
+    }
+    return transform;
+}
+
+Material material_from_json(const json::Value& value) {
+    Material material;
+    if (!value.is_object()) return material;
+    material.albedo = vec3_from_json(value["albedo"], material.albedo);
+    material.roughness = static_cast<f32>(value["roughness"].as_number(0.5));
+    material.metallic = static_cast<f32>(value["metallic"].as_number(0.0));
+    material.emission = vec3_from_json(value["emission"], material.emission);
+    return material;
+}
+
+} // namespace
+
+bool load_obj_mesh(const std::string& path, Mesh& mesh, std::string* error) {
+    if (!fs::is_file(path)) {
+        if (error) *error = "not a file: " + path;
+        return false;
+    }
+    std::ifstream file(path);
+    if (!file) {
+        if (error) *error = "cannot open file: " + path;
+        return false;
+    }
+    std::string line;
+    std::vector<math::Vec3> positions;
+    std::vector<math::Vec3> normals;
+    std::vector<i32> remap; // OBJ position index -> local vertex index
+    mesh.vertices.clear();
+    mesh.indices.clear();
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream tokens(line);
+        std::string tag;
+        tokens >> tag;
+        if (tag == "v") {
+            f32 x = 0, y = 0, z = 0;
+            tokens >> x >> y >> z;
+            positions.push_back(math::Vec3(x, y, z));
+        } else if (tag == "vn") {
+            f32 x = 0, y = 0, z = 0;
+            tokens >> x >> y >> z;
+            normals.push_back(math::Vec3(x, y, z));
+        } else if (tag == "f") {
+            std::vector<std::string> parts;
+            std::string part;
+            while (tokens >> part) parts.push_back(part);
+            if (parts.size() < 3) continue;
+            // Each part is v, v/vt, v//vn or v/vt/vn (1-based indices).
+            // Corners referencing the same position are deduplicated through
+            // remap so shared vertices are not duplicated per face.
+            std::vector<u32> corner_indices;
+            for (const std::string& token : parts) {
+                const usize slash = token.find('/');
+                const long v_index = std::atol(token.substr(0, slash == std::string::npos
+                    ? token.size() : slash).c_str());
+                long n_index = 0;
+                if (token.find("//") != std::string::npos) {
+                    n_index = std::atol(token.substr(token.find("//") + 2).c_str());
+                } else {
+                    const usize last_slash = token.rfind('/');
+                    if (last_slash != std::string::npos && last_slash != slash)
+                        n_index = std::atol(token.substr(last_slash + 1).c_str());
+                }
+                if (v_index <= 0 || static_cast<usize>(v_index) > positions.size()) continue;
+                const usize source_index = static_cast<usize>(v_index - 1);
+                if (remap.size() < positions.size()) remap.resize(positions.size(), -1);
+                if (remap[source_index] < 0) {
+                    Vertex vertex;
+                    vertex.position = positions[source_index];
+                    if (n_index > 0 && static_cast<usize>(n_index) <= normals.size())
+                        vertex.normal = normals[static_cast<usize>(n_index - 1)];
+                    else
+                        vertex.normal = math::Vec3(0, 1, 0);
+                    remap[source_index] = static_cast<i32>(mesh.vertices.size());
+                    mesh.vertices.push_back(vertex);
+                }
+                corner_indices.push_back(static_cast<u32>(remap[source_index]));
+            }
+            // Triangulate the face as a fan.
+            for (usize i = 1; i + 1 < corner_indices.size(); ++i) {
+                mesh.indices.push_back(corner_indices[0]);
+                mesh.indices.push_back(corner_indices[i]);
+                mesh.indices.push_back(corner_indices[i + 1]);
+            }
+        }
+    }
+    if (mesh.vertices.empty() || mesh.indices.size() < 3) {
+        if (error) *error = "OBJ file contains no triangulated faces: " + path;
+        return false;
+    }
+    // Fill missing normals with smooth geometric normals per corner.
+    for (usize i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const u32 a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+        math::Vec3 n = math::cross(mesh.vertices[b].position - mesh.vertices[a].position,
+                                   mesh.vertices[c].position - mesh.vertices[a].position);
+        const f32 len = n.length();
+        n = len > 1e-10f ? n / len : math::Vec3(0, 1, 0);
+        Vertex& va = mesh.vertices[a];
+        if (va.normal == math::Vec3(0, 1, 0)) va.normal = n;
+        Vertex& vb = mesh.vertices[b];
+        if (vb.normal == math::Vec3(0, 1, 0)) vb.normal = n;
+        Vertex& vc = mesh.vertices[c];
+        if (vc.normal == math::Vec3(0, 1, 0)) vc.normal = n;
+    }
+    return true;
+}
+
+bool save_obj_mesh(const Mesh& mesh, const std::string& path, std::string* error) {
+    if (mesh.vertices.empty() || mesh.indices.size() < 3) {
+        if (error) *error = "mesh has no geometry to write";
+        return false;
+    }
+    std::ofstream file(path);
+    if (!file) {
+        if (error) *error = "cannot open output file: " + path;
+        return false;
+    }
+    file << "# NEON Engine generated mesh\n";
+    file.precision(6);
+    for (const Vertex& vertex : mesh.vertices) {
+        file << "v " << vertex.position.x << ' ' << vertex.position.y << ' '
+             << vertex.position.z << '\n';
+    }
+    for (const Vertex& vertex : mesh.vertices) {
+        file << "vn " << vertex.normal.x << ' ' << vertex.normal.y << ' '
+             << vertex.normal.z << '\n';
+    }
+    for (usize i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const u32 a = mesh.indices[i] + 1, b = mesh.indices[i + 1] + 1, c = mesh.indices[i + 2] + 1;
+        file << "f " << a << "//" << a << ' ' << b << "//" << b << ' ' << c << "//" << c << '\n';
+    }
+    return static_cast<bool>(file);
+}
+
+bool load_render_scene(const json::Value& root, RenderScene& scene, std::string* error) {
+    if (!root.is_object()) {
+        if (error) *error = "render scene must be a JSON object";
+        return false;
+    }
+    scene.settings = RenderSettings::from_json(root["settings"], error);
+    if (error && !error->empty()) return false;
+
+    if (root.contains("camera")) {
+        const json::Value& camera = root["camera"];
+        scene.camera.position = vec3_from_json(camera["position"], scene.camera.position);
+        scene.camera.target = vec3_from_json(camera["target"], scene.camera.target);
+        scene.camera.fov_y_deg = static_cast<f32>(camera["fov_y_deg"].as_number(
+            scene.camera.fov_y_deg));
+    }
+
+    if (root.contains("lights")) {
+        const json::Value& lights = root["lights"];
+        if (!lights.is_array()) {
+            if (error) *error = "lights must be an array";
+            return false;
+        }
+        for (usize i = 0; i < lights.size(); ++i) {
+            const json::Value& entry = lights[i];
+            if (!entry.is_object()) {
+                if (error) *error = "light entry must be an object";
+                return false;
+            }
+            Light light;
+            const std::string type = entry["type"].as_string("point");
+            if (type == "directional" || type == "sun") {
+                light.type = LightType::Directional;
+                light.direction = vec3_from_json(entry["direction"], light.direction).normalized();
+            } else if (type == "sphere" || type == "area") {
+                light.type = LightType::Sphere;
+                light.radius = static_cast<f32>(entry["radius"].as_number(0.5));
+            } else {
+                light.type = LightType::Point;
+            }
+            light.position = vec3_from_json(entry["position"], light.position);
+            light.color = vec3_from_json(entry["color"], light.color);
+            light.intensity = static_cast<f32>(entry["intensity"].as_number(1.0));
+            light.sun_angular_radius_deg =
+                static_cast<f32>(entry["sun_angular_radius_deg"].as_number(1.0));
+            scene.lights.push_back(light);
+        }
+    }
+
+    if (!root.contains("meshes")) {
+        if (error) *error = "render scene contains no meshes";
+        return false;
+    }
+    const json::Value& meshes = root["meshes"];
+    if (!meshes.is_array()) {
+        if (error) *error = "meshes must be an array";
+        return false;
+    }
+    for (usize i = 0; i < meshes.size(); ++i) {
+        const json::Value& entry = meshes[i];
+        if (!entry.is_object()) {
+            if (error) *error = "mesh entry must be an object";
+            return false;
+        }
+        Mesh mesh;
+        if (entry.contains("obj")) {
+            std::string obj_error;
+            if (!load_obj_mesh(entry["obj"].as_string(), mesh, &obj_error)) {
+                if (error) *error = obj_error;
+                return false;
+            }
+        } else {
+            const std::string shape = entry["shape"].as_string("box");
+            PrimitiveParams params;
+            params.size = static_cast<f32>(entry["size"].as_number(1.0));
+            params.height = static_cast<f32>(entry["height"].as_number(1.0));
+            params.inner_radius = static_cast<f32>(entry["inner_radius"].as_number(0.35));
+            params.segments = std::clamp(entry["segments"].as_int(24), 3, 512);
+            params.rings = std::clamp(entry["rings"].as_int(16), 2, 512);
+            params.grid_x = std::clamp(entry["grid_x"].as_int(16), 2, 512);
+            params.grid_z = std::clamp(entry["grid_z"].as_int(16), 2, 512);
+            params.terrain_amplitude =
+                static_cast<f32>(entry["terrain_amplitude"].as_number(1.5));
+            params.terrain_octaves = std::clamp(entry["terrain_octaves"].as_int(4), 1, 8);
+            params.seed = static_cast<u32>(std::max(0, entry["seed"].as_int(1)));
+            const std::string style = entry["terrain_style"].as_string("hills");
+            if (style == "mountains") params.terrain_style = TerrainStyle::Mountains;
+            else if (style == "dunes") params.terrain_style = TerrainStyle::Dunes;
+            else if (style == "islands") params.terrain_style = TerrainStyle::Islands;
+            else params.terrain_style = TerrainStyle::Hills;
+            std::string create_error;
+            if (!create_model_by_name(shape, params, mesh, &create_error)) {
+                if (error) *error = create_error;
+                return false;
+            }
+        }
+        mesh.transform = transform_from_json(entry["transform"]);
+        mesh.double_sided = entry["double_sided"].as_bool(mesh.double_sided);
+        scene.meshes.push_back(std::move(mesh));
+        scene.materials.push_back(material_from_json(entry["material"]));
+    }
+    return true;
+}
+
+} // namespace render
+} // namespace neon
