@@ -21,6 +21,8 @@ neon audio test --output ./audio-test.wav --seconds 1
 neon audio profile --json
 neon ai test --json
 neon ai profile --json
+neon dashboard
+neon dashboard --json
 neon test
 neon test --all
 neon --help
@@ -72,10 +74,15 @@ neon --help
   steering steps for 16 agents. JSON includes path/expansion telemetry, crowd
   collision-avoidance counts, and measured CPU profile data. This is CPU AI
   foundation profiling, not a learned-agent or navmesh benchmark.
+- `dashboard [--json]` opens the interactive C++ editor-style terminal. It
+  supports scene new/load/save/validate/entity commands, asset/audio/AI/CPU
+  commands, `run <command>`, full history, and `quit`. `--json` prints a
+  non-interactive scene/capability snapshot instead of starting the input loop.
 - `test` locates the `neon_tests` executable beside `neon` and runs the complete
   Catch2 suite. `--all` is accepted as an explicit request for that same complete
   suite. Build with `NEON_BUILD_TESTS=ON` first.
 
-Planned project, remaining asset formats, general simulation, renderer,
-audio-device, and advanced-AI commands
+The optional desktop editor is launched with `python tools/neon-editor/main.py`;
+see `docs/EDITOR.md`. Planned project, remaining asset formats, general
+simulation, renderer, audio-device, and advanced-AI commands
 will be added only with working implementations and documented exit behavior.

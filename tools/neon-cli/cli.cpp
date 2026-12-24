@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "dashboard.h"
 
 #include "ai/behavior_tree.h"
 #include "ai/navigation.h"
@@ -95,6 +96,7 @@ void print_help() {
               << "  audio profile [--json]      Benchmark CPU spatial mixing\n"
               << "  ai test [--json]            Check behavior trees and A* navigation\n"
               << "  ai profile [--json]         Benchmark A* queries and crowd steering\n"
+              << "  dashboard [--json]        Open the interactive editor-style dashboard\n"
               << "  test [--all]              Run the complete Catch2 suite\n"
               << "  -h, --help                Show this help\n";
 }
@@ -930,6 +932,7 @@ int run(const std::vector<std::string>& args) {
     if (command == "assets") return assets_command(args);
     if (command == "audio") return audio_command(args);
     if (command == "ai") return ai_command(args);
+    if (command == "dashboard") return dashboard_command(args);
     if (command == "test") return test_command(args);
 
     std::cerr << "neon: unknown command '" << command << "'\n";

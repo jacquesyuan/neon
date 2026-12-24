@@ -54,7 +54,8 @@ target_link_libraries(neon_engine PUBLIC Threads::Threads)
 # ---- CLI ---------------------------------------------------------------------
 add_executable(neon
     tools/neon-cli/main.cpp
-    tools/neon-cli/cli.cpp)
+    tools/neon-cli/cli.cpp
+    tools/neon-cli/dashboard.cpp)
 target_link_libraries(neon PRIVATE neon_engine)
 target_include_directories(neon PRIVATE "${CMAKE_SOURCE_DIR}/engine")
 target_compile_definitions(neon PRIVATE
@@ -83,6 +84,7 @@ if(NEON_BUILD_TESTS)
     add_test(NAME neon_assets_validate COMMAND neon assets validate "${CMAKE_SOURCE_DIR}/tests/data" --json)
     add_test(NAME neon_audio_profile_json COMMAND neon audio profile --json)
     add_test(NAME neon_ai_profile_json COMMAND neon ai profile --json)
+    add_test(NAME neon_dashboard_json COMMAND neon dashboard --json)
     set_tests_properties(neon_cli_version PROPERTIES PASS_REGULAR_EXPRESSION "NEON Engine")
     set_tests_properties(neon_cli_doctor_json PROPERTIES PASS_REGULAR_EXPRESSION "engine_version")
     set_tests_properties(neon_physics_profile_json PROPERTIES PASS_REGULAR_EXPRESSION "contact_pairs")
@@ -90,6 +92,7 @@ if(NEON_BUILD_TESTS)
     set_tests_properties(neon_assets_validate PROPERTIES PASS_REGULAR_EXPRESSION "\"valid\": true")
     set_tests_properties(neon_audio_profile_json PROPERTIES PASS_REGULAR_EXPRESSION "buffers_rendered")
     set_tests_properties(neon_ai_profile_json PROPERTIES PASS_REGULAR_EXPRESSION "astar_queries")
+    set_tests_properties(neon_dashboard_json PROPERTIES PASS_REGULAR_EXPRESSION "dashboard.snapshot")
 endif()
 
 # ---- Validation sample -------------------------------------------------------

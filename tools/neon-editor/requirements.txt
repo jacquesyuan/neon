@@ -1,0 +1,2 @@
+# Optional desktop editor dependency; not required by neon_engine or the CLI.
+PySide6-Essentials==6.8.3

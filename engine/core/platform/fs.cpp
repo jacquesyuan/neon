@@ -59,7 +59,10 @@ std::string normalize(const std::string& path) {
         out += parts[i];
         if (i + 1 < parts.size()) out += "/";
     }
-    if (out.empty()) out = ".";
+    if (out.empty()) {
+        out.clear();
+        out.push_back('.');
+    }
     return out;
 }
 
