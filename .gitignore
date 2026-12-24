@@ -1,0 +1,44 @@
+# Build artifacts
+build/
+out/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.exe
+*.dll
+
+# IDE
+.vscode/
+.idea/
+*.user
+
+# Catch2 generated
+tests/_deps/
+
+# Logs / temp
+*.log
+/tmp/
+.cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node (if any tooling uses it)
+node_modules/
+
+# Local project sandboxes created by `neon project create`
+projects/
+samples/*/Build/
+imported/
+cooked/
+assets.manifest.json
+*.neonasset
+*.neonasset.tmp
+
+# Generated docs
+docs/_build/

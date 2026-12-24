@@ -1,0 +1,16 @@
+{
+  "format": "neon.scene",
+  "version": 1,
+  "name": "ValidationScene",
+  "entities": [
+    {
+      "handle": "4294967297",
+      "name": "root",
+      "transform": {
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0, 1.0],
+        "scale": [1.0, 1.0, 1.0]
+      }
+    }
+  ]
+}

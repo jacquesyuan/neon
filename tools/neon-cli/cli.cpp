@@ -1,0 +1,939 @@
+#include "cli.h"
+
+#include "ai/behavior_tree.h"
+#include "ai/navigation.h"
+#include "assets/asset_pipeline.h"
+#include "audio/audio_engine.h"
+#include "core/log.h"
+#include "core/math/transform.h"
+#include "core/platform/fs.h"
+#include "core/platform/process.h"
+#include "ecs/world.h"
+#include "jobs/job_system.h"
+#include "memory/allocator.h"
+#include "physics/physics_world.h"
+#include "profiling/profiler.h"
+#include "serialization/json.h"
+#include "scene/scene.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
+
+#ifndef NEON_ENGINE_VERSION
+#define NEON_ENGINE_VERSION "0.1.0"
+#endif
+#ifndef NEON_CMAKE_VERSION
+#define NEON_CMAKE_VERSION "unknown"
+#endif
+
+namespace neon::cli {
+namespace {
+
+std::string compiler_id() {
+#if defined(__clang__)
+    return "clang";
+#elif defined(__GNUC__)
+    return "gcc";
+#elif defined(_MSC_VER)
+    return "msvc";
+#else
+    return "unknown";
+#endif
+}
+
+std::string compiler_version() {
+#if defined(__clang_version__)
+    return __clang_version__;
+#elif defined(__GNUC__)
+    return __VERSION__;
+#elif defined(_MSC_VER)
+    return std::to_string(_MSC_VER);
+#else
+    return "unknown";
+#endif
+}
+
+std::string operating_system() {
+#if defined(_WIN32)
+    return "Windows";
+#elif defined(__linux__)
+    return "Linux";
+#elif defined(__APPLE__)
+    return "macOS";
+#else
+    return "unknown";
+#endif
+}
+
+void print_help() {
+    std::cout << "NEON Engine " << NEON_ENGINE_VERSION << "\n"
+              << "Usage: neon <command> [options]\n\n"
+              << "Commands:\n"
+              << "  --version, -v             Print engine version\n"
+              << "  doctor [--json]           Inspect toolchain and host\n"
+              << "  profile --cpu [--json|--csv]  Run a measured CPU profile\n"
+              << "  physics profile [--json]  Run a measured physics simulation\n"
+              << "  scene create <name> [path]  Create a JSON scene\n"
+              << "  scene validate [path]       Validate a JSON scene\n"
+              << "  assets import <path>        Import supported assets and dependencies\n"
+              << "  assets validate [path]      Validate assets or an asset directory\n"
+              << "  assets cook <path>          Cook assets into NEON containers\n"
+              << "  assets list                 List manifest records\n"
+              << "  audio test [--output path]  Synthesize a spatial test WAV\n"
+              << "  audio profile [--json]      Benchmark CPU spatial mixing\n"
+              << "  ai test [--json]            Check behavior trees and A* navigation\n"
+              << "  ai profile [--json]         Benchmark A* queries and crowd steering\n"
+              << "  test [--all]              Run the complete Catch2 suite\n"
+              << "  -h, --help                Show this help\n";
+}
+
+int option_error(const std::string& message) {
+    std::cerr << "neon: " << message << "\n";
+    return 2;
+}
+
+int doctor(const std::vector<std::string>& args) {
+    const bool json_output = args.size() == 2 && args[1] == "--json";
+    if (args.size() > 2 || (args.size() == 2 && !json_output))
+        return option_error("usage: neon doctor [--json]");
+
+    const auto process = profiling::capture_process_snapshot();
+    const auto memory = memory::global_memory_stats().snapshot();
+    if (json_output) {
+        json::Value root(json::Type::Object);
+        root["engine_version"] = json::Value(NEON_ENGINE_VERSION);
+        root["compiler"] = json::Value(compiler_id() + " " + compiler_version());
+        root["cmake"] = json::Value(NEON_CMAKE_VERSION);
+        root["os"] = json::Value(operating_system());
+        root["cpu_cores"] = json::Value(static_cast<double>(process.logical_cores));
+        root["cpu_load"] = json::Value(process.cpu_load);
+        root["process_memory_bytes"] = json::Value(static_cast<double>(process.process_memory_bytes));
+        root["total_memory_bytes"] = json::Value(static_cast<double>(process.total_memory_bytes));
+        root["working_directory"] = json::Value(fs::cwd());
+        root["log_level"] = json::Value(to_string(Logger::instance().level()));
+        root["tracked_memory_bytes"] = json::Value(static_cast<double>(memory.current_bytes));
+        root["gpu_status"] = json::Value("unavailable: no rendering backend is configured");
+        std::cout << json::stringify(root, 2) << '\n';
+        return 0;
+    }
+
+    std::cout << "NEON doctor\n"
+              << "  Engine        : " << NEON_ENGINE_VERSION << "\n"
+              << "  Compiler      : " << compiler_id() << " " << compiler_version() << "\n"
+              << "  CMake         : " << NEON_CMAKE_VERSION << "\n"
+              << "  OS            : " << operating_system() << "\n"
+              << "  CPU cores     : " << process.logical_cores << "\n"
+              << "  CPU load      : " << process.cpu_load << "\n"
+              << "  Process RSS   : " << process.process_memory_bytes << " bytes\n"
+              << "  Total memory  : " << process.total_memory_bytes << " bytes\n"
+              << "  Working dir   : " << fs::cwd() << "\n"
+              << "  Log level     : " << to_string(Logger::instance().level()) << "\n"
+              << "  Tracked memory: " << memory.current_bytes << " bytes\n"
+              << "  GPU           : unavailable (no rendering backend configured)\n";
+    return 0;
+}
+
+void print_profile_text(const profiling::Profiler& profiler) {
+    std::cout << "CPU profile (measured in this process)\n"
+              << std::left << std::setw(28) << "name" << std::right
+              << std::setw(8) << "count" << std::setw(14) << "total ms"
+              << std::setw(14) << "average ms" << std::setw(12) << "min ms"
+              << std::setw(12) << "max ms" << '\n';
+    for (const auto& sample : profiler.snapshot()) {
+        std::cout << std::left << std::setw(28) << sample.name << std::right
+                  << std::setw(8) << sample.count << std::fixed << std::setprecision(3)
+                  << std::setw(14) << sample.total_ms() << std::setw(14)
+                  << sample.average_ms() << std::setw(12) << sample.min_ms()
+                  << std::setw(12) << sample.max_ms() << '\n';
+    }
+    std::cout << "GPU profile  : unavailable (no rendering backend configured)\n";
+}
+
+int profile(const std::vector<std::string>& args) {
+    if (args.size() < 2 || args[1] != "--cpu")
+        return option_error("usage: neon profile --cpu [--json|--csv]");
+    bool json_output = false;
+    bool csv_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else if (args[i] == "--csv") csv_output = true;
+        else return option_error("unknown profile option '" + args[i] + "'");
+    }
+    if (json_output && csv_output) return option_error("choose only one of --json or --csv");
+
+    try {
+        profiling::Profiler profiler;
+        std::vector<u64> output(4096, 0);
+        {
+            jobs::JobSystem pool(0);
+            auto timer = profiler.scope("jobs.parallel_for");
+            pool.parallel_for(output.size(), [&](usize index) { output[index] = index * index; });
+        }
+        const usize last = output.size() - 1;
+        if (output.back() != static_cast<u64>(last * last))
+            return option_error("CPU profile self-check failed");
+
+        float checksum = 0.0f;
+        {
+            ecs::World world;
+            for (u32 i = 0; i < 256; ++i) {
+                const auto entity = world.create_entity();
+                world.add_component<math::Transform>(
+                    entity, math::Transform(math::Vec3(static_cast<float>(i), 1.0f, 2.0f)));
+            }
+            auto timer = profiler.scope("ecs.transform_view");
+            world.view<math::Transform>([&](ecs::Entity, math::Transform& transform) {
+                checksum += transform.position.x;
+            });
+        }
+        if (checksum <= 0.0f) return option_error("CPU profile self-check failed");
+
+        if (json_output) std::cout << profiler.to_json() << '\n';
+        else if (csv_output) std::cout << profiler.to_csv();
+        else print_profile_text(profiler);
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: profile failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+struct AssetBatchResult {
+    std::vector<assets::AssetRecord> records;
+    std::vector<std::string> skipped;
+    std::vector<std::string> errors;
+};
+
+bool path_within_cli(const std::string& path, const std::string& directory) {
+    const std::string normalized_path = fs::normalize(path);
+    std::string normalized_directory = fs::normalize(directory);
+    if (normalized_path == normalized_directory) return true;
+    if (normalized_directory.empty()) return false;
+    if (normalized_directory.back() != '/') normalized_directory += '/';
+    return normalized_path.rfind(normalized_directory, 0) == 0;
+}
+
+std::vector<std::string> collect_asset_files(const std::string& path, std::string& error) {
+    const std::string absolute_path = fs::absolute(path);
+    if (fs::is_file(absolute_path)) return {absolute_path};
+    if (!fs::is_dir(absolute_path)) {
+        error = "asset path does not exist or is not a directory: " + absolute_path;
+        return {};
+    }
+    std::vector<std::string> files;
+    std::function<void(const std::string&)> walk = [&](const std::string& directory) {
+        for (const auto& name : fs::list_dir(directory, true)) {
+            if (name == ".git" || name == "build" || name == "out" || name == "imported" ||
+                name == "cooked" || name == "projects")
+                continue;
+            const std::string full = fs::join(directory, name);
+            if (fs::is_dir(full)) walk(full);
+            else if (fs::is_file(full)) files.push_back(full);
+        }
+    };
+    walk(absolute_path);
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+bool unsupported_asset_error(const std::string& error) {
+    return error.find("unsupported asset format") != std::string::npos;
+}
+
+AssetBatchResult process_asset_path(const std::string& path, const std::string& output_dir,
+                                    bool cook, bool validate_only, assets::AssetLibrary& library) {
+    AssetBatchResult result;
+    std::string error;
+    auto files = collect_asset_files(path, error);
+    if (!error.empty()) {
+        result.errors.push_back(error);
+        return result;
+    }
+    const std::string input_path = fs::absolute(path);
+    if (!validate_only) {
+        const std::string output_path = output_dir.empty()
+            ? fs::absolute(fs::join(library.root(), cook ? "cooked" : "imported"))
+            : fs::absolute(output_dir);
+        if (fs::is_dir(input_path) &&
+            (path_within_cli(input_path, output_path) || path_within_cli(output_path, input_path))) {
+            result.errors.push_back("input and output directories must be different");
+            return result;
+        }
+        files.erase(std::remove_if(files.begin(), files.end(), [&](const std::string& file) {
+                        return path_within_cli(file, output_path);
+                    }),
+                    files.end());
+    }
+    const bool single_file = fs::is_file(input_path);
+    for (const auto& file : files) {
+        if (validate_only) {
+            const auto validation = assets::validate_asset(file);
+            if (validation.valid) {
+                assets::AssetRecord record;
+                record.source_path = file;
+                record.cooked_path = file;
+                record.info = validation.info;
+                const auto stat = fs::stat(file);
+                record.source_mtime_ns = stat.mtime_ns;
+                record.source_size_bytes = stat.size > 0 ? static_cast<u64>(stat.size) : 0;
+                result.records.push_back(std::move(record));
+            } else if (unsupported_asset_error(validation.error)) {
+                result.skipped.push_back(file + ": " + validation.error);
+            } else {
+                result.errors.push_back(file + ": " + validation.error);
+            }
+            continue;
+        }
+
+        try {
+            auto record = cook ? library.cook_file(file, output_dir)
+                               : library.import_file(file, output_dir);
+            result.records.push_back(std::move(record));
+        } catch (const std::exception& exception) {
+            if (unsupported_asset_error(exception.what()))
+                result.skipped.push_back(file + ": " + exception.what());
+            else
+                result.errors.push_back(file + ": " + exception.what());
+        }
+    }
+    if (single_file && result.records.empty() && result.errors.empty() && !result.skipped.empty())
+        result.errors.push_back("no supported asset was processed: " + path);
+    return result;
+}
+
+json::Value asset_record_cli_json(const assets::AssetRecord& record) {
+    json::Value root(json::Type::Object);
+    root["source"] = json::Value(record.source_path);
+    root["path"] = json::Value(record.cooked_path);
+    root["type"] = json::Value(assets::to_string(record.info.type));
+    root["format"] = json::Value(record.info.format);
+    root["info"] = assets::asset_info_to_json(record.info);
+    root["source_mtime_ns"] = json::Value(std::to_string(record.source_mtime_ns));
+    root["source_size_bytes"] = json::Value(std::to_string(record.source_size_bytes));
+    return root;
+}
+
+json::Value string_array_json(const std::vector<std::string>& values) {
+    json::Value result(json::Type::Array);
+    for (const auto& value : values) result.push_back(json::Value(value));
+    return result;
+}
+
+json::Value asset_batch_cli_json(const AssetBatchResult& result, const std::string& operation) {
+    json::Value root(json::Type::Object);
+    root["operation"] = json::Value(operation);
+    root["valid"] = json::Value(result.errors.empty());
+    json::Value records(json::Type::Array);
+    for (const auto& record : result.records) records.push_back(asset_record_cli_json(record));
+    root["assets"] = std::move(records);
+    root["skipped"] = string_array_json(result.skipped);
+    root["errors"] = string_array_json(result.errors);
+    return root;
+}
+
+void print_asset_batch_text(const AssetBatchResult& result, const std::string& operation) {
+    std::cout << "Asset " << operation << ": " << result.records.size() << " processed, "
+              << result.skipped.size() << " skipped, " << result.errors.size() << " errors\n";
+    for (const auto& record : result.records) {
+        std::cout << "  " << assets::to_string(record.info.type)
+                  << "  " << record.source_path << " -> " << record.cooked_path << '\n';
+    }
+    for (const auto& skipped : result.skipped) std::cout << "  skipped: " << skipped << '\n';
+    for (const auto& error : result.errors) std::cerr << "neon: " << error << '\n';
+}
+
+bool load_existing_manifest(assets::AssetLibrary& library, const std::string& manifest,
+                            std::string& error) {
+    const std::string path = manifest.empty() ? fs::join(library.root(), "assets.manifest.json")
+                                               : fs::absolute(manifest);
+    if (!fs::is_file(path)) return true;
+    return library.load_manifest(path, &error);
+}
+
+int assets_command(const std::vector<std::string>& args) {
+    if (args.size() < 2)
+        return option_error("usage: neon assets <import|validate|cook|list> [path] [options]");
+    const std::string& operation = args[1];
+    if (operation != "import" && operation != "validate" && operation != "cook" &&
+        operation != "list")
+        return option_error("unknown assets command '" + operation + "'");
+
+    bool json_output = false;
+    std::string output_dir;
+    std::string manifest;
+    std::vector<std::string> positional;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") {
+            json_output = true;
+        } else if (args[i] == "--output" || args[i] == "--manifest") {
+            if (i + 1 >= args.size()) return option_error(args[i] + " requires a value");
+            if (args[i] == "--output") output_dir = args[++i];
+            else manifest = args[++i];
+        } else if (!args[i].empty() && args[i][0] == '-') {
+            return option_error("unknown assets option '" + args[i] + "'");
+        } else {
+            positional.push_back(args[i]);
+        }
+    }
+    if (operation == "list" && !positional.empty())
+        return option_error("usage: neon assets list [--manifest path] [--json]");
+    if ((operation == "import" || operation == "cook") && positional.size() != 1)
+        return option_error("usage: neon assets " + operation + " <path> [--output dir] [--manifest path] [--json]");
+    if (operation == "validate" && positional.size() > 1)
+        return option_error("usage: neon assets validate [path] [--json]");
+    if ((operation == "validate" || operation == "list") && !output_dir.empty())
+        return option_error("--output is only valid for import or cook");
+    if (operation == "validate" && !manifest.empty())
+        return option_error("--manifest is only valid for import, cook, or list");
+
+    const std::string path = positional.empty() ? (operation == "validate" ? "assets" : ".")
+                                                : positional[0];
+    if (operation == "list") {
+        assets::AssetLibrary library(".");
+        std::string error;
+        if (!load_existing_manifest(library, manifest, error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["format"] = json::Value("neon.assets");
+            json::Value asset_array(json::Type::Array);
+            for (const auto& record : library.records()) asset_array.push_back(asset_record_cli_json(record));
+            root["assets"] = std::move(asset_array);
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "Assets: " << library.records().size() << '\n';
+            for (const auto& record : library.records())
+                std::cout << "  " << assets::to_string(record.info.type) << "  "
+                          << record.source_path << " -> " << record.cooked_path << '\n';
+        }
+        return 0;
+    }
+
+    assets::AssetLibrary library(".");
+    if (operation != "validate") {
+        std::string error;
+        if (!load_existing_manifest(library, manifest, error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+    }
+    const bool validate_only = operation == "validate";
+    const bool cook = operation == "cook";
+    auto result = process_asset_path(path, output_dir, cook, validate_only, library);
+    if (!validate_only && result.errors.empty()) {
+        if (!library.save_manifest(manifest)) result.errors.push_back("could not save asset manifest");
+    }
+    if (json_output) std::cout << json::stringify(asset_batch_cli_json(result, operation), 2) << '\n';
+    else print_asset_batch_text(result, operation);
+    return result.errors.empty() ? 0 : 1;
+}
+
+int audio_test_command(const std::vector<std::string>& args) {
+    std::string output = "neon_audio_test.wav";
+    double seconds = 1.0;
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") {
+            json_output = true;
+        } else if (args[i] == "--output" || args[i] == "--seconds") {
+            if (i + 1 >= args.size()) return option_error(args[i] + " requires a value");
+            const std::string value = args[++i];
+            if (args[i - 1] == "--output") {
+                output = value;
+            } else {
+                errno = 0;
+                char* end = nullptr;
+                seconds = std::strtod(value.c_str(), &end);
+                if (errno == ERANGE || end == value.c_str() || !end || *end != '\0' ||
+                    !std::isfinite(seconds) || seconds <= 0.0 || seconds > 30.0)
+                    return option_error("--seconds must be finite and in (0, 30]");
+            }
+        } else {
+            return option_error("unknown audio test option '" + args[i] + "'");
+        }
+    }
+    if (output.empty()) return option_error("--output cannot be empty");
+
+    try {
+        audio::AudioEngine engine(48000);
+        audio::SoundSource source;
+        source.position = math::Vec3(2.0f, 0.0f, 0.0f);
+        source.frequency = 440.0f;
+        source.amplitude = 0.25f;
+        engine.add_source(source);
+        const usize frames = static_cast<usize>(seconds * engine.sample_rate());
+        if (frames == 0) return option_error("--seconds produces an empty buffer");
+        auto buffer = engine.render(frames);
+        const std::string output_path = fs::absolute(output);
+        audio::write_wav_pcm16(output_path, buffer);
+
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("audio.test");
+            root["output"] = json::Value(output_path);
+            root["sample_rate"] = json::Value(static_cast<double>(buffer.sample_rate));
+            root["channels"] = json::Value(static_cast<double>(buffer.channels));
+            root["frames"] = json::Value(static_cast<double>(buffer.frames));
+            root["rms"] = json::Value(buffer.rms);
+            root["peak"] = json::Value(buffer.peak);
+            root["clipped_samples"] = json::Value(static_cast<double>(buffer.clipped_samples));
+            root["mix_time_ms"] = json::Value(buffer.mix_time_ms);
+            root["telemetry"] = json::parse(engine.telemetry().to_json());
+            root["device_status"] = json::Value("CPU synthesis only; no audio device opened");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "Audio test WAV: " << output_path << "\n"
+                      << "  Sample rate : " << buffer.sample_rate << " Hz\n"
+                      << "  Frames      : " << buffer.frames << " (stereo)\n"
+                      << "  RMS / peak  : " << buffer.rms << " / " << buffer.peak << "\n"
+                      << "  Clipped     : " << buffer.clipped_samples << " samples\n"
+                      << "  Mix time    : " << buffer.mix_time_ms << " ms\n"
+                      << "  Device      : CPU synthesis only; no audio device opened\n";
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: audio test failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int audio_profile_command(const std::vector<std::string>& args) {
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown audio profile option '" + args[i] + "'");
+    }
+    try {
+        audio::AudioEngine engine(48000);
+        const usize music_bus = engine.add_bus("music", 0.7f);
+        const usize effects_bus = engine.add_bus("effects", 0.9f);
+        for (u32 i = 0; i < 32; ++i) {
+            audio::SoundSource source;
+            source.position = math::Vec3(static_cast<float>(i % 8) * 1.5f - 5.0f,
+                                         static_cast<float>(i / 8) * 0.5f,
+                                         static_cast<float>(i % 3) * 2.0f);
+            source.frequency = 110.0f + static_cast<float>(i) * 17.0f;
+            source.amplitude = 0.08f;
+            source.waveform = static_cast<audio::Waveform>(i % 4);
+            source.bus_index = i % 2 == 0 ? music_bus : effects_bus;
+            engine.add_source(source);
+        }
+
+        profiling::Profiler profiler;
+        constexpr usize frames_per_buffer = 512;
+        constexpr usize buffer_count = 120;
+        {
+            auto timer = profiler.scope("audio.mix");
+            for (usize i = 0; i < buffer_count; ++i) {
+                const auto buffer = engine.render(frames_per_buffer);
+                if (!std::isfinite(buffer.peak) || !std::isfinite(buffer.rms))
+                    return option_error("audio profile produced non-finite telemetry");
+            }
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("audio.profile");
+            root["sources"] = json::Value(32.0);
+            root["buffers"] = json::Value(static_cast<double>(buffer_count));
+            root["frames_per_buffer"] = json::Value(static_cast<double>(frames_per_buffer));
+            root["telemetry"] = json::parse(engine.telemetry().to_json());
+            root["profile"] = json::parse(profiler.to_json());
+            root["device_status"] = json::Value("CPU synthesis only; no audio device opened");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            const auto& telemetry = engine.telemetry();
+            std::cout << "Audio profile (32 procedural sources, 120 buffers)\n"
+                      << "  Buffers          : " << telemetry.buffers_rendered << "\n"
+                      << "  Frames rendered  : " << telemetry.frames_rendered << "\n"
+                      << "  Last mix time    : " << telemetry.last_mix_time_ms << " ms\n"
+                      << "  Last RMS / peak  : " << telemetry.last_rms << " / "
+                      << telemetry.last_peak << "\n"
+                      << "  Clipped samples  : " << telemetry.clipped_samples << "\n"
+                      << "  Device           : CPU synthesis only; no audio device opened\n\n";
+            print_profile_text(profiler);
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: audio profile failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int audio_command(const std::vector<std::string>& args) {
+    if (args.size() < 2) return option_error("usage: neon audio <test|profile> [options]");
+    if (args[1] == "test") return audio_test_command(args);
+    if (args[1] == "profile") return audio_profile_command(args);
+    return option_error("unknown audio command '" + args[1] + "'");
+}
+
+int ai_test_command(const std::vector<std::string>& args) {
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown ai test option '" + args[i] + "'");
+    }
+    try {
+        ai::Blackboard blackboard;
+        blackboard.set("alerted", true);
+        int actions = 0;
+        std::vector<ai::NodePtr> children;
+        children.push_back(std::make_unique<ai::Condition>(
+            [](ai::Blackboard& board) { return board.get_bool("alerted"); }));
+        children.push_back(std::make_unique<ai::Action>(
+            [&](ai::Blackboard&) {
+                ++actions;
+                return ai::NodeStatus::Success;
+            }));
+        ai::BehaviorTree tree(std::make_unique<ai::Sequence>(std::move(children)));
+        const ai::NodeStatus behavior_status = tree.tick(blackboard);
+
+        ai::NavigationGrid grid;
+        grid.resize(7, 7);
+        for (usize y = 0; y < 6; ++y) grid.set_cell(3, y, ai::NavigationCell::Blocked);
+        ai::NavigationGridNavigator navigator(grid);
+        const auto path = navigator.find_path(0, 3, 6, 3);
+        const bool valid = behavior_status == ai::NodeStatus::Success && actions == 1 && path.found;
+        if (!valid) {
+            std::cerr << "neon: AI test failed: behavior or navigation check did not pass\n";
+            return 1;
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("ai.test");
+            root["behavior_status"] = json::Value("success");
+            root["actions_executed"] = json::Value(actions);
+            root["path_found"] = json::Value(path.found);
+            root["path_points"] = json::Value(static_cast<double>(path.points.size()));
+            root["visited_nodes"] = json::Value(static_cast<double>(path.visited_nodes));
+            root["scope"] = json::Value("CPU behavior trees and grid A*; no AI device or game script required");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "AI test passed\n"
+                      << "  Behavior actions : " << actions << "\n"
+                      << "  A* path          : " << path.points.size() << " points\n"
+                      << "  Expanded nodes   : " << path.visited_nodes << "\n";
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: AI test failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int ai_profile_command(const std::vector<std::string>& args) {
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown ai profile option '" + args[i] + "'");
+    }
+    try {
+        ai::NavigationGrid grid;
+        grid.resize(24, 24);
+        for (usize y = 0; y < 23; ++y) grid.set_cell(12, y, ai::NavigationCell::Blocked);
+        ai::NavigationGridNavigator navigator(grid);
+        profiling::Profiler profiler;
+        ai::NavigationPath last_path;
+        constexpr usize query_count = 32;
+        {
+            auto timer = profiler.scope("ai.astar");
+            for (usize i = 0; i < query_count; ++i) last_path = navigator.find_path(0, 0, 23, 23);
+        }
+        if (!last_path.found) return option_error("AI profile could not find its test path");
+
+        ai::CrowdSimulator crowd(grid);
+        constexpr usize agent_count = 16;
+        for (usize i = 0; i < agent_count; ++i) {
+            ai::CrowdAgentInput input;
+            input.position = ai::grid_to_world(2 + i % 6, 2 + i / 6, grid);
+            input.target = ai::grid_to_world(20, 2 + i % 6, grid);
+            input.radius = 0.1f;
+            input.maximum_speed = 2.0f;
+            crowd.add_agent(input);
+        }
+        ai::CrowdSteeringSettings steering;
+        steering.delta_seconds = 1.0f / 60.0f;
+        constexpr usize crowd_steps = 60;
+        ai::CrowdStepResult last_crowd;
+        {
+            auto timer = profiler.scope("ai.crowd_steering");
+            for (usize i = 0; i < crowd_steps; ++i) last_crowd = crowd.step(steering);
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["operation"] = json::Value("ai.profile");
+            root["astar_queries"] = json::Value(static_cast<double>(query_count));
+            root["path_found"] = json::Value(last_path.found);
+            root["path_points"] = json::Value(static_cast<double>(last_path.points.size()));
+            root["visited_nodes"] = json::Value(static_cast<double>(last_path.visited_nodes));
+            root["crowd_agents"] = json::Value(static_cast<double>(agent_count));
+            root["crowd_steps"] = json::Value(static_cast<double>(crowd_steps));
+            root["collisions_avoided"] = json::Value(static_cast<double>(last_crowd.collisions_avoided));
+            root["profile"] = json::parse(profiler.to_json());
+            root["scope"] = json::Value("CPU navigation and steering; no AI device or game script required");
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "AI profile (32 A* queries, 16 agents, 60 crowd steps)\n"
+                      << "  Path points      : " << last_path.points.size() << "\n"
+                      << "  Expanded nodes   : " << last_path.visited_nodes << "\n"
+                      << "  Collisions avoided: " << last_crowd.collisions_avoided << "\n\n";
+            print_profile_text(profiler);
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: AI profile failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+int ai_command(const std::vector<std::string>& args) {
+    if (args.size() < 2) return option_error("usage: neon ai <test|profile> [--json]");
+    if (args[1] == "test") return ai_test_command(args);
+    if (args[1] == "profile") return ai_profile_command(args);
+    return option_error("unknown ai command '" + args[1] + "'");
+}
+
+int scene_command(const std::vector<std::string>& args) {
+    if (args.size() < 2)
+        return option_error("usage: neon scene create <name> [path] | neon scene validate [path]");
+
+    if (args[1] == "create") {
+        bool json_output = false;
+        bool force = false;
+        std::vector<std::string> positional;
+        for (size_t i = 2; i < args.size(); ++i) {
+            if (args[i] == "--json") json_output = true;
+            else if (args[i] == "--force") force = true;
+            else if (!args[i].empty() && args[i][0] == '-')
+                return option_error("unknown scene create option '" + args[i] + "'");
+            else positional.push_back(args[i]);
+        }
+        if (positional.empty() || positional.size() > 2)
+            return option_error("usage: neon scene create <name> [path] [--force] [--json]");
+        const std::string& name = positional[0];
+        const std::string path = positional.size() == 2 ? positional[1] : name + ".scene.json";
+        if (fs::exists(path) && !force)
+            return option_error("scene file already exists (use --force): " + path);
+
+        scene::Scene scene_value(name);
+        scene_value.create_entity("root");
+        std::string error;
+        if (!scene_value.save(path, &error)) {
+            std::cerr << "neon: " << error << '\n';
+            return 1;
+        }
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["path"] = json::Value(path);
+            root["name"] = json::Value(name);
+            root["entities"] = json::Value(static_cast<double>(scene_value.entity_count()));
+            root["created"] = json::Value(true);
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            std::cout << "Created scene '" << name << "' at " << path << " ("
+                      << scene_value.entity_count() << " entity)\n";
+        }
+        return 0;
+    }
+
+    if (args[1] == "validate") {
+        bool json_output = false;
+        std::vector<std::string> positional;
+        for (size_t i = 2; i < args.size(); ++i) {
+            if (args[i] == "--json") json_output = true;
+            else if (!args[i].empty() && args[i][0] == '-')
+                return option_error("unknown scene validate option '" + args[i] + "'");
+            else positional.push_back(args[i]);
+        }
+        if (positional.size() > 1)
+            return option_error("usage: neon scene validate [path] [--json]");
+        const std::string path = positional.empty() ? "scene.json" : positional[0];
+        scene::Scene scene_value;
+        std::string error;
+        if (!scene_value.load(path, &error)) {
+            if (json_output) {
+                json::Value root(json::Type::Object);
+                root["path"] = json::Value(path);
+                root["valid"] = json::Value(false);
+                root["error"] = json::Value(error);
+                std::cout << json::stringify(root, 2) << '\n';
+            } else {
+                std::cerr << "neon: " << error << '\n';
+            }
+            return 1;
+        }
+        std::vector<std::string> errors;
+        const bool valid = scene_value.validate(&errors);
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["path"] = json::Value(path);
+            root["name"] = json::Value(scene_value.name());
+            root["entities"] = json::Value(static_cast<double>(scene_value.entity_count()));
+            root["valid"] = json::Value(valid);
+            json::Value error_array(json::Type::Array);
+            for (const auto& message : errors) error_array.push_back(json::Value(message));
+            root["errors"] = std::move(error_array);
+            std::cout << json::stringify(root, 2) << '\n';
+        } else if (valid) {
+            std::cout << "Scene '" << scene_value.name() << "' is valid ("
+                      << scene_value.entity_count() << " entities)\n";
+        } else {
+            for (const auto& message : errors) std::cerr << "neon: " << message << '\n';
+        }
+        return valid ? 0 : 1;
+    }
+
+    return option_error("unknown scene command '" + args[1] + "'");
+}
+
+int physics_profile(const std::vector<std::string>& args) {
+    if (args.size() < 2 || args[1] != "profile")
+        return option_error("usage: neon physics profile [--json]");
+    bool json_output = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--json") json_output = true;
+        else return option_error("unknown physics profile option '" + args[i] + "'");
+    }
+
+    try {
+        profiling::Profiler profiler;
+        physics::PhysicsWorld world(8);
+        physics::Plane ground;
+        world.add_plane(ground);
+        std::vector<physics::BodyHandle> bodies;
+        for (u32 i = 0; i < 64; ++i) {
+            physics::SphereBody body;
+            body.radius = 0.4f;
+            body.position = math::Vec3(static_cast<float>(i % 8) * 1.1f,
+                                       2.0f + static_cast<float>(i / 8) * 1.2f, 0.0f);
+            body.restitution = 0.1f;
+            bodies.push_back(world.add_body(body));
+        }
+        {
+            auto timer = profiler.scope("physics.simulation");
+            for (int step = 0; step < 120; ++step) world.step(1.0f / 60.0f);
+        }
+        for (const auto& handle : bodies) {
+            const auto* body = world.get_body(handle);
+            if (!body || !std::isfinite(body->position.x) ||
+                !std::isfinite(body->position.y) || !std::isfinite(body->position.z))
+                return option_error("physics simulation produced an invalid body");
+        }
+
+        if (json_output) {
+            json::Value root(json::Type::Object);
+            root["steps"] = json::Value(120);
+            root["bodies"] = json::Value(static_cast<double>(bodies.size()));
+            root["telemetry"] = json::parse(world.telemetry().to_json());
+            root["profile"] = json::parse(profiler.to_json());
+            std::cout << json::stringify(root, 2) << '\n';
+        } else {
+            const auto& telemetry = world.telemetry();
+            std::cout << "Physics profile (64 spheres, 120 steps)\n"
+                      << "  Frame time       : " << telemetry.frame_time_ms << " ms (last step)\n"
+                      << "  Active bodies    : " << telemetry.active_bodies << "\n"
+                      << "  Contact pairs    : " << telemetry.contact_pairs << "\n"
+                      << "  Broadphase tests : " << telemetry.broadphase_tests << "\n"
+                      << "  Narrowphase tests: " << telemetry.narrowphase_tests << "\n"
+                      << "  Solver passes    : " << telemetry.solver_iterations << "\n"
+                      << "  CCD checks/hits  : " << telemetry.ccd_checks << "/"
+                      << telemetry.ccd_hits << "\n"
+                      << "  Max penetration  : " << telemetry.max_penetration << "\n\n";
+            print_profile_text(profiler);
+        }
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "neon: physics profile failed: " << exception.what() << '\n';
+        return 1;
+    }
+}
+
+std::string shell_quote(const std::string& value) {
+#ifdef _WIN32
+    std::string result = "\"";
+    for (char c : value) {
+        if (c == '"' || c == '\\') result += '\\';
+        result += c;
+    }
+    result += '"';
+    return result;
+#else
+    std::string result = "'";
+    for (char c : value) {
+        if (c == '\'') result += "'\\''";
+        else result += c;
+    }
+    result += '\'';
+    return result;
+#endif
+}
+
+int test_command(const std::vector<std::string>& args) {
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (args[i] != "--all") return option_error("usage: neon test [--all]");
+    }
+#ifdef _WIN32
+    const std::string executable = fs::join(fs::exe_dir(), "neon_tests.exe");
+#else
+    const std::string executable = fs::join(fs::exe_dir(), "neon_tests");
+#endif
+    if (!fs::is_file(executable)) {
+        std::cerr << "neon: test runner not found at " << executable
+                  << "; build with NEON_BUILD_TESTS=ON\n";
+        return 2;
+    }
+    const std::string command = shell_quote(executable) + " --reporter compact";
+    const int status = std::system(command.c_str());
+    if (status == -1) {
+        std::cerr << "neon: could not start test runner\n";
+        return 1;
+    }
+    if (status == 0) return 0;
+#ifdef _WIN32
+    return status;
+#else
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 1;
+#endif
+}
+
+} // namespace
+
+int run(const std::vector<std::string>& args) {
+    if (args.empty() || args[0] == "--help" || args[0] == "-h") {
+        print_help();
+        return 0;
+    }
+    const std::string& command = args[0];
+    if (command == "--version" || command == "-v") {
+        if (args.size() != 1) return option_error("usage: neon --version");
+        std::cout << "NEON Engine " << NEON_ENGINE_VERSION << '\n';
+        return 0;
+    }
+    if (command == "doctor") return doctor(args);
+    if (command == "profile") return profile(args);
+    if (command == "physics") return physics_profile(args);
+    if (command == "scene") return scene_command(args);
+    if (command == "assets") return assets_command(args);
+    if (command == "audio") return audio_command(args);
+    if (command == "ai") return ai_command(args);
+    if (command == "test") return test_command(args);
+
+    std::cerr << "neon: unknown command '" << command << "'\n";
+    return 1;
+}
+
+} // namespace neon::cli

@@ -1,0 +1,72 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "common",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "common",
+      "displayName": "Dev (default)",
+      "description": "Development build with tests and samples.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "NEON_BUILD_TESTS": "ON",
+        "NEON_BUILD_SAMPLES": "ON"
+      }
+    },
+    {
+      "name": "debug",
+      "inherits": "common",
+      "displayName": "Debug",
+      "description": "Debug build with assertions and full diagnostics.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NEON_BUILD_TESTS": "ON",
+        "NEON_BUILD_SAMPLES": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "common",
+      "displayName": "Release",
+      "description": "Optimized release build.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "NEON_BUILD_TESTS": "ON",
+        "NEON_BUILD_SAMPLES": "ON"
+      }
+    },
+    {
+      "name": "relwithdebinfo",
+      "inherits": "common",
+      "displayName": "RelWithDebInfo",
+      "description": "Optimized build with debug info.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "NEON_BUILD_TESTS": "ON",
+        "NEON_BUILD_SAMPLES": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev",    "configurePreset": "dev",    "jobs": 4 },
+    { "name": "debug",  "configurePreset": "debug",  "jobs": 4 },
+    { "name": "release", "configurePreset": "release", "jobs": 4 },
+    { "name": "relwithdebinfo", "configurePreset": "relwithdebinfo", "jobs": 4 }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    }
+  ]
+}
