@@ -31,8 +31,13 @@ AAA engine or a graphics/physics/audio product.
   and octile costs), and crowd steering with separation and swept walkability
   checks. Advanced AI, navmesh generation, and learned agents are not included.
 - Interactive C++ terminal dashboard plus an optional PySide6 desktop editor
-  shell for scene inspection and headless CLI control. The desktop scene area is
-  an inspector, not a simulated 3D viewport.
+  with a CPU software 3D viewport (orbit, select, move, add entities), a 2D top
+  view, undo/redo, and live reload. Standalone `neon-editor` and `neon-mcp`
+  executables are built for Windows x64 and Linux x64 (see
+  [docs/EDITOR.md](docs/EDITOR.md)).
+- An MCP server (`tools/neon-mcp`) so AI agents such as Claude Code, Claude
+  Desktop, OpenAI Codex, and WorkBuddy can create and edit NEON scenes. See
+  [docs/AGENTS.md](docs/AGENTS.md).
 - `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
@@ -122,8 +127,8 @@ and subsystem telemetry. It is a technical validation program, not a game.
 ## Known limitations
 
 - No GPU rendering backend is configured; Vulkan execution cannot be validated
-  in the current CPU-only environment. The optional desktop editor is a CPU
-  scene inspector and is distributed as source, not a standalone executable.
+  in the current CPU-only environment. The desktop editor's 3D view is a CPU
+  software renderer (flat-shaded boxes), not a GPU renderer.
 - The physics foundation currently supports translated spheres, planes, distance
   constraints, and plane CCD. Angular dynamics, arbitrary shapes, sphere-sphere
   CCD, joints, soft bodies, vehicles, fluids, and particles remain roadmap items.

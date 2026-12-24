@@ -1,0 +1,111 @@
+name: Editor bundles (Windows and Linux)
+
+# Builds standalone neon-editor(.exe), neon-mcp(.exe) and the neon engine CLI for
+# Windows x64 and Linux x64, runs the editor and MCP tests, smoke-tests the bundles,
+# and uploads one archive per platform as a workflow artifact.
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: Bundle ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: windows-latest
+            target: windows-x64
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Qt runtime libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3 libfontconfig1
+
+      - name: Configure and build the engine CLI
+        run: |
+          cmake --preset release -DNEON_WERROR=ON
+          cmake --build --preset release --config Release --target neon --parallel 2
+
+      - name: Install editor, MCP and packaging dependencies
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check -r tools/neon-editor/requirements.txt
+          python -m pip install --disable-pip-version-check -r tools/neon-mcp/requirements.txt
+          python -m pip install --disable-pip-version-check "pyinstaller>=6.10"
+
+      - name: Test editor (offscreen, real CLI)
+        shell: bash
+        env:
+          NEON_TEST_CLI: ${{ github.workspace }}/build/release/Release/neon.exe
+        run: |
+          if [[ "$RUNNER_OS" != "Windows" ]]; then NEON_TEST_CLI="${GITHUB_WORKSPACE}/build/release/neon"; fi
+          export NEON_TEST_CLI
+          python -m unittest discover -s tools/neon-editor -p 'test_*.py' -v
+
+      - name: Test MCP server (real CLI)
+        shell: bash
+        env:
+          NEON_TEST_CLI: ${{ github.workspace }}/build/release/Release/neon.exe
+        run: |
+          if [[ "$RUNNER_OS" != "Windows" ]]; then NEON_TEST_CLI="${GITHUB_WORKSPACE}/build/release/neon"; fi
+          export NEON_TEST_CLI
+          cd tools/neon-mcp && python -m unittest test_server -v
+
+      - name: Build bundle (standalone executables)
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            CLI="build/release/Release/neon.exe"
+          else
+            CLI="build/release/neon"
+          fi
+          python tools/package_editor.py --neon-cli "$CLI" --target "${{ matrix.target }}" --out dist
+
+      - name: Smoke-test the bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="dist/neon-editor-${{ matrix.target }}"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ed="$bundle/neon-editor.exe"; mcp="$bundle/neon-mcp.exe"; cli="$bundle/neon.exe"
+          else
+            ed="$bundle/neon-editor"; mcp="$bundle/neon-mcp"; cli="$bundle/neon"
+          fi
+          "$cli" --version
+          "$mcp" --help > /dev/null
+          timeout 60 "$ed" --project "$PWD" --smoke-test
+          echo "bundle smoke test passed"
+
+      - name: Upload editor bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-editor-${{ matrix.target }}
+          path: |
+            dist/neon-editor-*.zip
+            dist/neon-editor-*.tar.gz
+          if-no-files-found: error
+          retention-days: 30

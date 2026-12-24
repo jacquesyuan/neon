@@ -24,7 +24,11 @@ maintainer operation; the workflow does not create or push tags itself.
 
 Each platform job packages the headless `neon` CLI and `EngineValidation` sample
 with `LICENSE`, `README.md`, documentation, and the optional editor source and
-pinned Python requirements. The editor source is not a standalone executable.
+pinned Python requirements. The separate editor workflow
+(`.github/workflows/editor-release.yml`) builds standalone `neon-editor`,
+`neon-mcp`, and `neon` executables for Windows x64 and Linux x64, bundled with
+`README.txt`, `docs/AGENTS.md`, and the license. Those bundles are workflow
+artifacts; attach them to a release manually or extend the release job.
 Linux is distributed as `.tar.gz`; Windows is distributed as `.zip`. The release
 job uploads both archives and uses `--clobber` when rerunning an existing
 release workflow, so assets can be refreshed without duplicating them. A separate
