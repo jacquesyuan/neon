@@ -1,4 +1,5 @@
 #include "memory/pool_allocator.h"
+#include "memory/aligned.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -34,7 +35,7 @@ PoolAllocator::PoolAllocator(usize block_size, usize block_count, const char* na
     backing_size_ = block_size_ * block_count_;
     if (backing_size_ == 0) return;
 
-    buffer_ = static_cast<u8*>(std::aligned_alloc(16, backing_size_));
+    buffer_ = static_cast<u8*>(aligned_allocate(16, backing_size_));
     if (!buffer_) throw std::bad_alloc();
     global_memory_stats().record_alloc(backing_size_);
     reset();
@@ -43,7 +44,7 @@ PoolAllocator::PoolAllocator(usize block_size, usize block_count, const char* na
 PoolAllocator::~PoolAllocator() {
     if (buffer_) {
         global_memory_stats().record_free(backing_size_);
-        std::free(buffer_);
+        aligned_deallocate(buffer_);
     }
 }
 

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/types.h"
+#include <algorithm>
 #include <cmath>
 
 namespace neon {

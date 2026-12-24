@@ -16,9 +16,6 @@ jobs:
   build:
     name: Build and test ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      pull-requests: write
     strategy:
       fail-fast: false
       matrix:
@@ -35,21 +32,7 @@ jobs:
         run: cmake --preset release -DNEON_WERROR=ON
 
       - name: Build release
-        shell: bash
-        run: |
-          set -o pipefail
-          cmake --build --preset release --config Release --parallel 2 2>&1 | tee build-release.log
-
-      - name: Report temporary Windows diagnostics
-        if: failure() && runner.os == 'Windows'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [[ -f build-release.log ]]; then
-            body="$(tail -n 180 build-release.log)"
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/2/comments" -f body="$body" >/dev/null
-          fi
+        run: cmake --build --preset release --config Release --parallel 2
 
       - name: Run tests and CPU validation
         run: ctest --test-dir build/release -C Release --output-on-failure
