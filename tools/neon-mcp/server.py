@@ -203,7 +203,7 @@ def project_list_scenes() -> dict[str, Any]:
     """List NEON scene files (*.scene.json) inside the project directory."""
     root = _project_dir()
     scenes = sorted(
-        str(p.relative_to(root)) for p in root.rglob("*.scene.json")
+        p.relative_to(root).as_posix() for p in root.rglob("*.scene.json")
         if not any(part.startswith(".") or part in {"build", "dist", "out"} for part in p.relative_to(root).parts)
     )
     return {"project": str(root), "scenes": scenes}
