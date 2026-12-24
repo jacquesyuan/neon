@@ -9,6 +9,8 @@ Output (per target):
       README.txt, LICENSE, docs/
   dist/neon-editor-<target>.zip (windows) or .tar.gz (linux)
 
+The archive contains executables and documentation only. No source code.
+
 Usage:
   python tools/package_editor.py --neon-cli build/release/neon --target linux-x64
   python tools/package_editor.py --neon-cli build/release/Release/neon.exe --target windows-x64
@@ -62,6 +64,8 @@ def main() -> int:
     parser.add_argument("--neon-cli", required=True, type=Path, help="path to the built neon executable")
     parser.add_argument("--target", required=True, help="e.g. linux-x64 or windows-x64")
     parser.add_argument("--out", type=Path, default=ROOT / "dist", help="output directory")
+    parser.add_argument("--extra", type=Path, action="append", default=[],
+                        help="extra built executable to include (repeatable), e.g. EngineValidation")
     args = parser.parse_args()
 
     if not args.target.startswith(("linux-", "windows-")):
@@ -86,6 +90,10 @@ def main() -> int:
         shutil.copy2(built, bundle / built.name)
     neon_name = cli.name
     shutil.copy2(cli, bundle / neon_name)
+    for extra in args.extra:
+        if not extra.resolve().is_file():
+            parser.error(f"extra executable not found: {extra}")
+        shutil.copy2(extra, bundle / extra.name)
     for doc in ("LICENSE", "README.md"):
         if (ROOT / doc).exists():
             shutil.copy2(ROOT / doc, bundle / doc)
@@ -93,7 +101,7 @@ def main() -> int:
     shutil.copy2(ROOT / "tools" / "bundle" / "README.txt", bundle / "README.txt")
 
     if args.target.startswith("linux-"):
-        for exe in (bundle / "neon-editor", bundle / "neon-mcp", bundle / neon_name):
+        for exe in [p for p in bundle.iterdir() if p.suffix == "" and p.name.startswith(("neon", "Engine"))]:
             exe.chmod(0o755)
         archive = out / f"{bundle.name}.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:

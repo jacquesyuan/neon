@@ -1,5 +1,13 @@
 name: Build, test, and release
 
+# One pipeline for Windows x64 and Linux x64. Each platform:
+#   1. builds the NEON engine (CLI + EngineValidation) with the release preset,
+#   2. runs the C++ tests, and the editor and MCP tests against the real CLI,
+#   3. packages standalone executables: neon-editor, neon-mcp, neon, EngineValidation,
+#   4. smoke-tests the packaged executables,
+#   5. uploads one archive per platform (executables + docs, no source code).
+# Tags starting with "v" also publish those archives to a GitHub release.
+
 on:
   push:
     branches:
@@ -24,36 +32,8 @@ jobs:
             target: linux-x64
           - os: windows-latest
             target: windows-x64
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Configure release preset
-        run: cmake --preset release -DNEON_WERROR=ON
-
-      - name: Build release
-        run: cmake --build --preset release --config Release --parallel 2
-
-      - name: Run tests and CPU validation
-        run: ctest --test-dir build/release -C Release --output-on-failure
-
-      - name: Package release binaries
-        shell: bash
-        run: bash scripts/package-release.sh build/release dist "${{ matrix.target }}"
-
-      - name: Upload binary archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: neon-release-${{ matrix.target }}
-          path: |
-            dist/*.tar.gz
-            dist/*.zip
-          if-no-files-found: error
-          retention-days: 14
-
-  editor:
-    name: Desktop editor offscreen integration
-    runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -61,31 +41,90 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
-      - name: Install Qt runtime libraries
+      - name: Install Qt runtime libraries (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1 libegl1 libxkbcommon0
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3 libfontconfig1
 
-      - name: Install optional editor dependency
-        run: python -m pip install --disable-pip-version-check -r tools/neon-editor/requirements.txt
+      - name: Configure release preset
+        run: cmake --preset release -DNEON_WERROR=ON
 
-      - name: Configure and build CLI
+      - name: Build release (engine, CLI, validation sample)
+        run: cmake --build --preset release --config Release --parallel 2
+
+      - name: Run C++ tests and CPU validation
+        run: ctest --test-dir build/release -C Release --output-on-failure
+
+      - name: Install editor, MCP, and packaging dependencies
+        shell: bash
         run: |
-          cmake --preset release -DNEON_WERROR=ON
-          cmake --build --preset release --config Release --target neon --parallel 2
+          python -m pip install --disable-pip-version-check -r tools/neon-editor/requirements.txt
+          python -m pip install --disable-pip-version-check -r tools/neon-mcp/requirements.txt
+          python -m pip install --disable-pip-version-check "pyinstaller>=6.10"
 
-      - name: Run editor integration tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-          NEON_TEST_CLI: ${{ github.workspace }}/build/release/neon
-        run: python -m unittest discover -s tools/neon-editor -p 'test_*.py' -v
+      - name: Test editor (offscreen, real CLI)
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export NEON_TEST_CLI="$GITHUB_WORKSPACE/build/release/Release/neon.exe"
+          else
+            export NEON_TEST_CLI="$GITHUB_WORKSPACE/build/release/neon"
+          fi
+          python -m unittest discover -s tools/neon-editor -p 'test_*.py' -v
+
+      - name: Test MCP server (real CLI)
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export NEON_TEST_CLI="$GITHUB_WORKSPACE/build/release/Release/neon.exe"
+          else
+            export NEON_TEST_CLI="$GITHUB_WORKSPACE/build/release/neon"
+          fi
+          cd tools/neon-mcp && python -m unittest test_server -v
+
+      - name: Build standalone editor and MCP executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            CLI="build/release/Release/neon.exe"; VAL="build/release/Release/EngineValidation.exe"
+          else
+            CLI="build/release/neon"; VAL="build/release/EngineValidation"
+          fi
+          python tools/package_editor.py --neon-cli "$CLI" --extra "$VAL" --target "${{ matrix.target }}" --out dist
+
+      - name: Smoke-test the packaged executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="dist/neon-editor-${{ matrix.target }}"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ed="$bundle/neon-editor.exe"; mcp="$bundle/neon-mcp.exe"; cli="$bundle/neon.exe"
+          else
+            ed="$bundle/neon-editor"; mcp="$bundle/neon-mcp"; cli="$bundle/neon"
+          fi
+          "$cli" --version
+          "$mcp" --help > /dev/null
+          timeout 60 "$ed" --project "$PWD" --smoke-test
+          echo "packaged executables passed smoke test"
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-release-${{ matrix.target }}
+          path: |
+            dist/neon-editor-*.zip
+            dist/neon-editor-*.tar.gz
+          if-no-files-found: error
+          retention-days: 30
 
   release:
     name: Publish GitHub release ${{ github.ref_name }}
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, editor]
+    needs: [build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,12 +149,19 @@ jobs:
           cat > release-notes.md <<EOF
           # NEON Engine ${tag}
 
-          Built from commit ${GITHUB_SHA}.
+          Built from commit ${GITHUB_SHA}. This is a ${channel}.
 
-          This is a ${channel}. The archives contain the headless CLI,
-          CPU validation sample, optional editor source (Python/PySide6),
-          license, and documentation. GPU rendering and audio-device playback
-          are not included. The editor source is not a standalone executable.
+          Each archive contains ready-to-run executables and documentation, and no
+          source code:
+
+          - \`neon-editor\` (\`neon-editor.exe\` on Windows): the desktop editor with the 3D viewport
+          - \`neon-mcp\` (\`neon-mcp.exe\`): MCP server for Claude, Codex, WorkBuddy, and other agents
+          - \`neon\` (\`neon.exe\`): the engine command-line tool
+          - \`EngineValidation\`: CPU validation sample
+          - \`docs/\`, \`README.txt\`, \`README.md\`, \`LICENSE\`
+
+          Windows: \`neon-editor-windows-x64.zip\`. Linux: \`neon-editor-linux-x64.tar.gz\`.
+          The engine is CPU-only; the editor's 3D view is a CPU software renderer.
           EOF
           shopt -s nullglob
           archives=(release-assets/*.tar.gz release-assets/*.zip)

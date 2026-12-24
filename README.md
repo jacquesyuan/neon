@@ -74,9 +74,9 @@ GitHub Actions runs the release build and CTest suite on Ubuntu and Windows for
 pushes and pull requests. Tag `vX.Y.Z` to publish a stable GitHub release, or
 `vX.Y.Z-*` (for example `v0.2.0-rc.1`) to publish a pre-release. The tag must
 point to a commit containing `.github/workflows/build-and-release.yml`; the
-workflow packages the CLI, validation sample, and optional editor source with
-licenses and documentation. A separate Ubuntu job runs the editor's offscreen
-integration test. No tag or release is created by the normal branch build. See
+workflow builds the engine, editor, and MCP server for Windows x64 and Linux x64
+and packages standalone executables with documentation and licenses (no source
+code). The editor and MCP tests run in the same pipeline. No tag or release is created by the normal branch build. See
 [docs/RELEASES.md](docs/RELEASES.md) for the complete release procedure.
 
 Debug, Release, and RelWithDebInfo presets are available as `debug`, `release`,

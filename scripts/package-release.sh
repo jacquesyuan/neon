@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Package the headless CLI and validation sample without including build trees.
+# Editor and MCP executables are packaged separately by tools/package_editor.py.
 # Usage: scripts/package-release.sh [build-dir] [output-dir] [target]
 build_dir="${1:-build/release}"
 output_dir="${2:-dist}"
@@ -50,13 +51,6 @@ cp "$neon_binary" "$package_dir/$(basename "$neon_binary")"
 cp "$validation_binary" "$package_dir/$(basename "$validation_binary")"
 cp "$root_dir/LICENSE" "$root_dir/README.md" "$package_dir/"
 cp -R "$root_dir/docs" "$package_dir/docs"
-mkdir -p "$package_dir/neon-editor"
-cp "$root_dir/tools/neon-editor/main.py" \
-   "$root_dir/tools/neon-editor/editor.py" \
-   "$root_dir/tools/neon-editor/test_editor.py" \
-   "$root_dir/tools/neon-editor/requirements.txt" \
-   "$root_dir/tools/neon-editor/README.md" \
-   "$package_dir/neon-editor/"
 
 if [[ "$target" == windows-* ]]; then
     archive="$output_dir/neon-$target.zip"

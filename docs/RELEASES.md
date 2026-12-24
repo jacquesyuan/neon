@@ -22,28 +22,16 @@ maintainer operation; the workflow does not create or push tags itself.
 
 ## Published files
 
-Each platform job packages the headless `neon` CLI and `EngineValidation` sample
-with `LICENSE`, `README.md`, documentation, and the optional editor source and
-pinned Python requirements. The separate editor workflow
-(`.github/workflows/editor-release.yml`) builds standalone `neon-editor`,
-`neon-mcp`, and `neon` executables for Windows x64 and Linux x64, bundled with
-`README.txt`, `docs/AGENTS.md`, and the license. Those bundles are workflow
-artifacts; attach them to a release manually or extend the release job.
-Linux is distributed as `.tar.gz`; Windows is distributed as `.zip`. The release
-job uploads both archives and uses `--clobber` when rerunning an existing
-release workflow, so assets can be refreshed without duplicating them. A separate
-Ubuntu editor job runs the PySide6 offscreen integration test before release.
+Each platform job (Windows x64 and Linux x64) builds the engine with the
+release preset, runs the C++ and editor/MCP tests, then packages one archive:
 
-The workflow uses the GitHub-provided `GITHUB_TOKEN` with `contents: write`
-only in the release job. It does not use a personal access token.
+- `neon-editor-windows-x64.zip` or `neon-editor-linux-x64.tar.gz`
 
-To package a local build manually:
+Each archive contains executables and documentation only, with no source code:
+`neon-editor` (`neon-editor.exe` on Windows), `neon-mcp` (`neon-mcp.exe`),
+`neon` (`neon.exe`), `EngineValidation`, `docs/`, `README.txt`, `README.md`, and
+`LICENSE`. The packaging script is `tools/package_editor.py`, which runs PyInstaller
+on the platform it is run on. Each packaged executable is smoke-tested before upload.
 
-```bash
-bash scripts/package-release.sh build/release dist linux-x64
-# Or, after a multi-config Windows build:
-bash scripts/package-release.sh build/release dist windows-x64
-```
-
-GPU rendering and audio-device playback are not included in these CPU release
-archives.
+The release job uploads the archives with `--clobber`, so a rerun of the same tag
+refreshes assets without duplicating them.
