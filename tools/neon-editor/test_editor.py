@@ -58,7 +58,7 @@ class EditorIntegrationTest(unittest.TestCase):
     def test_cli_version_reaches_editor_output(self) -> None:
         self.assertEqual(self.wait_for_command(["--version"]), 0)
         self.assertIn("NEON Engine", self.window.output.toPlainText())
-        self.assertEqual(self.window.windowTitle(), "NEON Editor - CPU Workspace")
+        self.assertTrue(self.window.windowTitle().startswith("NEON Editor"))
         self.assertIn("unavailable", self.window.gpu_status.text().lower())
 
     def test_scene_create_validate_and_inspect(self) -> None:

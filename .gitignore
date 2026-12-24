@@ -47,3 +47,8 @@ assets.manifest.json
 
 # Generated docs
 docs/_build/
+
+# Python tooling
+__pycache__/
+.venv*/
+*.spec

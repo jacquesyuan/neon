@@ -39,13 +39,20 @@ and `libxkbcommon0`. The C++ engine tests do not require PySide6.
 
 ## Scope and packaging
 
-The desktop shell is a CPU workspace and scene inspector. It does not provide a
-3D viewport, GPU telemetry, audio playback, animation, or a scripting runtime.
+The desktop editor is a CPU workspace with a software 3D viewport. The 3D view
+draws each entity as a transformed, flat-shaded box, with orbit, pan, zoom,
+select, drag-to-move (ground plane, or Shift for height), add by double-click,
+and focus. A 2D top view is available as a second tab. The editor has undo/redo,
+Save with validation, and live reload when an external tool such as an AI agent
+changes the open scene. It does not provide GPU rendering, GPU telemetry, audio
+playback, animation, or a scripting runtime.
 Save Scene Copy writes the current NEON JSON document and validates it through
 the CLI. Audio Test writes a real WAV file but does not open an audio device.
 
-Release archives include the editor source, its pinned requirements, and this
-documentation so it can be launched in a Python environment. They do not claim
-to contain a standalone native editor executable. The optional GUI integration
-test is run by the GitHub Actions editor job on Ubuntu with the offscreen Qt
-platform.
+Standalone bundles are produced by `tools/package_editor.py` (PyInstaller, one
+executable per program). They contain `neon-editor` (`.exe` on Windows, `./neon-editor`
+on Linux), `neon-mcp`, and `neon`, plus `README.txt` and the docs. The editor
+GitHub Actions workflow builds and smoke-tests each platform. The GUI tests run
+headless with the offscreen Qt platform. Build locally with:
+
+    python tools/package_editor.py --neon-cli build/release/neon --target linux-x64
