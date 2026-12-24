@@ -114,12 +114,13 @@ bool path_within(const std::string& path, const std::string& directory, std::str
     const std::string normalized_path = fs::normalize(path);
     std::string normalized_directory = fs::normalize(directory);
     if (normalized_path == normalized_directory) {
-        relative = ".";
+        relative.clear();
+        relative.push_back('.');
         return true;
     }
     if (normalized_directory.empty() || normalized_directory.back() != '/') normalized_directory += '/';
     if (normalized_path.rfind(normalized_directory, 0) != 0) return false;
-    relative = normalized_path.substr(normalized_directory.size());
+    relative.assign(normalized_path, normalized_directory.size(), std::string::npos);
     return !relative.empty();
 }
 

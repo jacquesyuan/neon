@@ -30,6 +30,9 @@ AAA engine or a graphics/physics/audio product.
 - Reusable behavior trees with a typed blackboard, grid A* navigation (Manhattan
   and octile costs), and crowd steering with separation and swept walkability
   checks. Advanced AI, navmesh generation, and learned agents are not included.
+- Interactive C++ terminal dashboard plus an optional PySide6 desktop editor
+  shell for scene inspection and headless CLI control. The desktop scene area is
+  an inspector, not a simulated 3D viewport.
 - `neon` CLI, CMake presets, Catch2 tests, and a CPU `EngineValidation` sample.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
@@ -43,7 +46,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries and
 - `clang-format` only when running the formatting script
 
 Catch2 3.5.2 is vendored under `third_party/catch2` with its license. The engine
-library itself has no third-party runtime dependency.
+library itself has no third-party runtime dependency. The optional desktop editor
+additionally requires Python 3.10+ and the packages in
+`tools/neon-editor/requirements.txt`; see [docs/EDITOR.md](docs/EDITOR.md).
 
 ## Build and test
 
@@ -59,6 +64,15 @@ Or use the scripts:
 scripts/build.sh dev
 scripts/test.sh dev
 ```
+
+GitHub Actions runs the release build and CTest suite on Ubuntu and Windows for
+pushes and pull requests. Tag `vX.Y.Z` to publish a stable GitHub release, or
+`vX.Y.Z-*` (for example `v0.2.0-rc.1`) to publish a pre-release. The tag must
+point to a commit containing `.github/workflows/build-and-release.yml`; the
+workflow packages the CLI, validation sample, and optional editor source with
+licenses and documentation. A separate Ubuntu job runs the editor's offscreen
+integration test. No tag or release is created by the normal branch build. See
+[docs/RELEASES.md](docs/RELEASES.md) for the complete release procedure.
 
 Debug, Release, and RelWithDebInfo presets are available as `debug`, `release`,
 and `relwithdebinfo`. Set `NEON_WERROR=ON` during development to treat compiler
@@ -83,12 +97,17 @@ warnings as errors. Tests and samples can be controlled with
 ./build/dev/neon audio profile --json
 ./build/dev/neon ai test --json
 ./build/dev/neon ai profile --json
+./build/dev/neon dashboard
+./build/dev/neon dashboard --json
 ./build/dev/neon test --all
 ```
 
 `profile --cpu` measures real ECS and job-system workloads. `test` runs the
-Catch2 executable beside the CLI. All commands are headless and return nonzero
-on errors. GPU profiling is reported as unavailable rather than fabricated.
+Catch2 executable beside the CLI. `dashboard` opens the interactive editor-style
+terminal; `dashboard --json` is its non-interactive snapshot. The optional
+desktop shell is documented in [docs/EDITOR.md](docs/EDITOR.md). Commands return
+nonzero on errors. GPU profiling is reported as unavailable rather than
+fabricated.
 
 Run the validation sample with:
 
@@ -103,7 +122,8 @@ and subsystem telemetry. It is a technical validation program, not a game.
 ## Known limitations
 
 - No GPU rendering backend is configured; Vulkan execution cannot be validated
-  in the current CPU-only environment.
+  in the current CPU-only environment. The optional desktop editor is a CPU
+  scene inspector and is distributed as source, not a standalone executable.
 - The physics foundation currently supports translated spheres, planes, distance
   constraints, and plane CCD. Angular dynamics, arbitrary shapes, sphere-sphere
   CCD, joints, soft bodies, vehicles, fluids, and particles remain roadmap items.

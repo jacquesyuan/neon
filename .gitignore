@@ -1,9 +1,11 @@
 # Build artifacts
 build/
 out/
+dist/
 cmake-build-*/
 *.o
 *.obj
+!tests/data/*.obj
 *.a
 *.lib
 *.so
@@ -28,8 +30,11 @@ tests/_deps/
 .DS_Store
 Thumbs.db
 
-# Node (if any tooling uses it)
+# Node/Python tooling
 node_modules/
+__pycache__/
+*.pyc
+.venv*/
 
 # Local project sandboxes created by `neon project create`
 projects/

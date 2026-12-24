@@ -1,4 +1,5 @@
 #include "memory/allocator.h"
+#include "memory/aligned.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -63,7 +64,7 @@ void* SystemAllocator::allocate(usize size, usize align) {
     usize allocation_size = 0;
     if (!align_up(size, alignment, allocation_size)) return nullptr;
 
-    void* pointer = std::aligned_alloc(alignment, allocation_size);
+    void* pointer = aligned_allocate(alignment, allocation_size);
     if (!pointer) return nullptr;
     std::memset(pointer, 0, allocation_size);
     {
@@ -87,14 +88,14 @@ void SystemAllocator::deallocate(void* pointer, usize /*size*/) {
         used_ -= allocation_size;
     }
     global_memory_stats().record_free(allocation_size);
-    std::free(pointer);
+    aligned_deallocate(pointer);
 }
 
 void SystemAllocator::reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& item : allocations_) {
         global_memory_stats().record_free(item.second);
-        std::free(item.first);
+        aligned_deallocate(item.first);
     }
     allocations_.clear();
     used_ = 0;

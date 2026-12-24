@@ -22,7 +22,8 @@ runtime dependency.
 | `engine/assets` | OBJ/glTF/GLB/image/WAV/font/scene inspection, import, cooked containers, and manifests | `neon assets import`, `validate`, `cook`, `list` |
 | `engine/audio` | Procedural CPU synthesis, stereo spatial mixing, buses, occlusion, reverb, telemetry, and WAV export | `neon audio test`, `neon audio profile` |
 | `engine/ai` | Typed-blackboard behavior trees, grid A*, and crowd separation/steering with walkability checks | `neon ai test`, `neon ai profile` |
-| `tools/neon-cli` | Headless command dispatcher and test-runner integration | `neon --help` |
+| `tools/neon-cli` | Headless command dispatcher, interactive terminal dashboard, and test-runner integration | `neon dashboard`, `neon --help` |
+| `tools/neon-editor` | Optional PySide6 desktop scene inspector and asynchronous CLI controller | `python tools/neon-editor/main.py` |
 
 Views are synchronous and do not permit structural component changes during
 iteration. Event publication is synchronous; payloads are borrowed for the
@@ -45,7 +46,9 @@ implement texture compression or the remaining format-specific importers. Those
 are roadmap items, not silently simulated features. The profiler reports GPU
 availability as unavailable, and the validation sample prints the same limitation.
 Audio is likewise a CPU synthesis/mixing foundation: it does not open a playback
-device or claim compressed-format streaming/environmental acoustic support.
+device or claim compressed-format streaming/environmental acoustic support. The
+optional desktop editor is a CPU scene inspector with real CLI integration; it
+does not provide a 3D viewport or GPU telemetry and is distributed as source.
 
 The intended extension points are independent engine modules behind the same
 library/CLI boundaries. New backends must provide real calculations or device

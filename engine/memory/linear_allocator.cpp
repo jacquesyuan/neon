@@ -1,4 +1,5 @@
 #include "memory/linear_allocator.h"
+#include "memory/aligned.h"
 
 #include <cstdlib>
 #include <limits>
@@ -19,7 +20,7 @@ LinearAllocator::LinearAllocator(usize capacity, const char* name)
     if (capacity_ == 0) return;
     if (capacity_ > std::numeric_limits<usize>::max() - 15) throw std::bad_alloc();
     backing_size_ = (capacity_ + 15) & ~usize{15};
-    buffer_ = static_cast<u8*>(std::aligned_alloc(16, backing_size_));
+    buffer_ = static_cast<u8*>(aligned_allocate(16, backing_size_));
     if (!buffer_) throw std::bad_alloc();
     global_memory_stats().record_alloc(backing_size_);
 }
@@ -27,7 +28,7 @@ LinearAllocator::LinearAllocator(usize capacity, const char* name)
 LinearAllocator::~LinearAllocator() {
     if (buffer_) {
         global_memory_stats().record_free(backing_size_);
-        std::free(buffer_);
+        aligned_deallocate(buffer_);
     }
 }
 

@@ -25,84 +25,166 @@
 namespace neon {
 namespace fs {
 
+static bool has_drive_prefix(const std::string& p) {
+    if (p.size() < 2 || p[1] != ':') return false;
+    const char c = p[0];
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+struct PathRoot {
+    std::string prefix;
+    size_t remainder = 0;
+    bool absolute = false;
+    bool drive_relative = false;
+};
+
+// Split a cleaned path into its root and the components that may contain .. .
+// Drive-relative paths (C:foo) are retained as such; drive-absolute paths
+// (C:/foo), POSIX paths, and UNC paths have an absolute root.
+static PathRoot split_root(const std::string& p) {
+    PathRoot root;
+    if (p.rfind("//", 0) == 0) {
+        root.absolute = true;
+        const size_t server_end = p.find('/', 2);
+        if (server_end == std::string::npos) {
+            root.prefix = p;
+            root.remainder = p.size();
+            return root;
+        }
+        const size_t share_end = p.find('/', server_end + 1);
+        if (share_end == std::string::npos) {
+            root.prefix = p;
+            root.remainder = p.size();
+            return root;
+        }
+        root.prefix = p.substr(0, share_end);
+        root.remainder = share_end + 1;
+        return root;
+    }
+    if (has_drive_prefix(p) && p.size() >= 3 && p[2] == '/') {
+        root.prefix = p.substr(0, 3);
+        root.remainder = 3;
+        root.absolute = true;
+        return root;
+    }
+    if (!p.empty() && p[0] == '/') {
+        root.prefix.assign(1, '/');
+        root.remainder = 1;
+        root.absolute = true;
+        return root;
+    }
+    if (has_drive_prefix(p)) {
+        root.prefix = p.substr(0, 2);
+        root.remainder = 2;
+        root.drive_relative = true;
+    }
+    return root;
+}
+
+static bool has_path_root(const std::string& p) {
+    // Treat drive-qualified paths as rooted for lexical operations on every
+    // host. This keeps manifests and paths portable between POSIX and Windows.
+    return !p.empty() && (p[0] == '/' || has_drive_prefix(p));
+}
+
 static std::string clean_sep(std::string p) {
     for (char& c : p) if (c == '\\') c = '/';
-    // collapse double slashes (but not the leading // for absolute network paths - keep simple)
+    const bool unc = p.size() >= 2 && p[0] == '/' && p[1] == '/';
     std::string out;
     out.reserve(p.size());
     bool last_slash = false;
     for (char c : p) {
         if (c == '/') {
-            if (last_slash) continue;
+            // Preserve the two leading slashes of a UNC path while collapsing
+            // repeated separators elsewhere.
+            if (last_slash && !(unc && out.size() == 1)) continue;
             last_slash = true;
-        } else last_slash = false;
+        } else {
+            last_slash = false;
+        }
         out += c;
     }
     return out;
 }
 
 std::string normalize(const std::string& path) {
-    std::string p = clean_sep(path);
+    const std::string p = clean_sep(path);
+    const PathRoot root = split_root(p);
     std::vector<std::string> parts;
-    std::stringstream ss(p);
+    std::stringstream ss(p.substr(root.remainder));
     std::string item;
-    bool abs = !p.empty() && p[0] == '/';
     while (std::getline(ss, item, '/')) {
         if (item.empty() || item == ".") continue;
         if (item == "..") {
             if (!parts.empty() && parts.back() != "..") parts.pop_back();
-            else if (!abs) parts.push_back("..");
-        } else parts.push_back(item);
+            else if (!root.absolute) parts.push_back("..");
+        } else {
+            parts.push_back(item);
+        }
     }
-    std::string out = abs ? "/" : "";
-    for (size_t i = 0; i < parts.size(); i++) {
-        out += parts[i];
-        if (i + 1 < parts.size()) out += "/";
+
+    std::string out = root.prefix;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (out.empty()) {
+            out = parts[i];
+        } else if (root.drive_relative && i == 0) {
+            out += parts[i]; // C:foo, rather than C:/foo
+        } else {
+            if (out.back() != '/') out += '/';
+            out += parts[i];
+        }
     }
-    if (out.empty()) out = ".";
-    return out;
+    return out.empty() ? "." : out;
 }
 
 std::string join(const std::string& a, const std::string& b) {
-    if (a.empty()) return normalize(b);
-    if (b.empty()) return normalize(a);
-    char la = a.back(), fb = b[0];
-    if (la == '/' && fb == '/') return normalize(a + b.substr(1));
-    if (la == '/' || fb == '/') return normalize(a + b);
-    return normalize(a + "/" + b);
+    const std::string left = clean_sep(a);
+    const std::string right = clean_sep(b);
+    if (left.empty()) return normalize(right);
+    if (right.empty()) return normalize(left);
+    // An absolute right-hand path replaces the left-hand path, just as it
+    // does for filesystem path joins on both POSIX and Windows.
+    if (has_path_root(right)) return normalize(right);
+    const char la = left.back(), fb = right.front();
+    if (la == '/' && fb == '/') return normalize(left + right.substr(1));
+    if (la == '/' || fb == '/') return normalize(left + right);
+    return normalize(left + "/" + right);
 }
 
 std::string dirname(const std::string& path) {
-    std::string p = normalize(path);
-    auto pos = p.find_last_of('/');
+    const std::string p = normalize(path);
+    const auto pos = p.find_last_of('/');
     if (pos == std::string::npos) return ".";
     if (pos == 0) return "/";
+    if (pos == 1 && p.rfind("//", 0) == 0) return p;
+    if (pos == 2 && has_drive_prefix(p) && p[2] == '/') return p.substr(0, 3);
     return p.substr(0, pos);
 }
 
 std::string basename(const std::string& path) {
-    std::string p = normalize(path);
-    auto pos = p.find_last_of('/');
+    const std::string p = normalize(path);
+    const auto pos = p.find_last_of('/');
     return pos == std::string::npos ? p : p.substr(pos + 1);
 }
 
 std::string stem(const std::string& path) {
-    std::string b = basename(path);
-    auto pos = b.find_last_of('.');
+    const std::string b = basename(path);
+    const auto pos = b.find_last_of('.');
     if (pos == std::string::npos) return b;
     return b.substr(0, pos);
 }
 
 std::string ext(const std::string& path) {
-    std::string b = basename(path);
-    auto pos = b.find_last_of('.');
+    const std::string b = basename(path);
+    const auto pos = b.find_last_of('.');
     if (pos == std::string::npos) return "";
     return b.substr(pos); // includes dot
 }
 
 std::string absolute(const std::string& path) {
-    if (!path.empty() && path[0] == '/') return normalize(path);
-    return normalize(join(cwd(), path));
+    const std::string p = clean_sep(path);
+    if (has_path_root(p)) return normalize(p);
+    return normalize(join(cwd(), p));
 }
 
 bool exists(const std::string& path) {
@@ -140,16 +222,23 @@ bool is_file(const std::string& path) {
 }
 
 bool make_dirs(const std::string& path) {
-    std::string p = normalize(path);
-    if (p.empty() || p == "/") return true;
-    std::string cur;
-    bool abs = p[0] == '/';
-    if (abs) cur = "/";
-    std::stringstream ss(p);
+    const std::string p = normalize(path);
+    if (p.empty() || p == ".") return true;
+    const PathRoot root = split_root(p);
+    if (!root.prefix.empty() && root.remainder == p.size()) return true;
+
+    std::string cur = root.prefix;
+    std::stringstream ss(p.substr(root.remainder));
     std::string item;
     while (std::getline(ss, item, '/')) {
-        if (item.empty()) continue;
-        cur = cur.empty() ? item : join(cur, item);
+        if (item.empty() || item == ".") continue;
+        if (cur.empty()) {
+            cur = item;
+        } else if (root.drive_relative && cur == root.prefix) {
+            cur += item;
+        } else {
+            cur = join(cur, item);
+        }
         if (!exists(cur)) {
 #ifdef _WIN32
             if (_mkdir(cur.c_str()) != 0) return false;
